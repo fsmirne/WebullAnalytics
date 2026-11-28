@@ -44,7 +44,7 @@ internal sealed class AIHistorySettings : CommandSettings
 	public string? Vendor { get; set; }
 
 	[CommandOption("--audit")]
-	[Description("Report intraday CSV completeness over the full on-disk history (earliest CSV through yesterday). Audit's window is determined from on-disk CSVs, so it is mutually exclusive with --lookback-years. No network fetches. Reconciles sealed.json with any LooksComplete file not yet listed. Exit code 0 if every trading day is complete, 2 otherwise.")]
+	[Description("Report intraday CSV completeness over the full on-disk history (earliest CSV through yesterday). Audit's window is determined from on-disk CSVs, so it is mutually exclusive with --lookback-years. No network fetches. Reconciles sealed.json with any LooksComplete file not yet listed, and unseals sealed days that no longer pass (e.g. invalid volume) so the next run re-pulls them. Exit code 0 if every trading day is complete, 2 otherwise.")]
 	public bool Audit { get; set; }
 
 	[CommandOption("--import-webull-spx <file>")]
@@ -563,21 +563,28 @@ internal sealed class AIHistoryCommand : AsyncCommand<AIHistorySettings>
 
 	/// <summary>Parses a text file of <c>query-mini</c> response rows (one per line). Each row's
 	/// 8-column format matches what Webull's chart endpoint returns: <c>ts,open,close,high,low,prevClose,volume,vwap</c>.
-	/// Reuses <see cref="WebullChartsClient.ParseMiniBarRow"/> so the schema stays in one place.</summary>
+	/// Reuses <see cref="WebullChartsClient.TryParseChartRow"/> so the schema stays in one place; rows that don't match the
+	/// layout are counted and warned about, never imported.</summary>
 	private static List<MinuteBar> ParseSniffedRows(string path)
 	{
 		var bars = new List<MinuteBar>();
 		var seen = new HashSet<long>();
+		var malformed = 0;
+		string? sample = null;
 		foreach (var raw in File.ReadAllLines(path))
 		{
 			var line = raw.Trim();
 			if (line.Length == 0 || line.StartsWith("#")) continue;
-			var parsed = WebullChartsClient.ParseMiniBarRow(line);
-			if (parsed == null) continue;
+			var status = WebullChartsClient.TryParseChartRow(line, out var row);
+			if (status == WebullChartsClient.ChartRowStatus.Malformed) { malformed++; sample ??= line; continue; }
+			if (status != WebullChartsClient.ChartRowStatus.Ok) continue;
+			var parsed = WebullChartsClient.ToMinuteBar(row);
 			var sec = parsed.Timestamp.ToUnixTimeSeconds();
 			if (!seen.Add(sec)) continue;
 			bars.Add(parsed);
 		}
+		if (malformed > 0)
+			AnsiConsole.MarkupLine($"  [yellow]WARNING: skipped {malformed} row(s) that don't match ts,open,close,high,low,prevClose,volume,vwap[/] (e.g. {Markup.Escape(sample!)})");
 		bars.Sort((a, b) => a.Timestamp.CompareTo(b.Timestamp));
 		return bars;
 	}
@@ -617,13 +624,15 @@ internal sealed class AIHistoryCommand : AsyncCommand<AIHistorySettings>
 		}
 
 		var todayNy = MarketTime.ToEt(asOf).Date;
-		var audit = IntradayTapeBackfill.AuditIntraday(ticker, earliestOnDisk.Value, todayNy);
+		var audit = IntradayTapeBackfill.AuditIntraday(ticker, earliestOnDisk.Value, todayNy, reverifySealed: true);
 		var totalDays = audit.Complete.Count + audit.Partial.Count + audit.Missing.Count;
 		var latestNy = todayNy.AddDays(-1);
 		AnsiConsole.MarkupLine($"  window: {earliestOnDisk.Value:yyyy-MM-dd} → {latestNy:yyyy-MM-dd} ({totalDays} trading days)");
 		AnsiConsole.MarkupLine($"  sealed.json: {audit.SealedDates.Count} entries");
 		AnsiConsole.MarkupLine($"  [green]complete: {audit.Complete.Count}[/], [yellow]partial: {audit.Partial.Count}[/], [red]missing: {audit.Missing.Count}[/]");
 
+		if (audit.Unsealed.Count > 0)
+			AnsiConsole.MarkupLine($"  [yellow]unsealed {audit.Unsealed.Count} day(s)[/] that no longer pass the completeness/volume check (run `wa ai history {Markup.Escape(ticker)}` to re-pull them): {Markup.Escape(IntradayTapeBackfill.FormatDateList(audit.Unsealed, maxInline: 30))}");
 		if (audit.Partial.Count > 0)
 			AnsiConsole.MarkupLine($"  [yellow]partial dates[/]: {Markup.Escape(IntradayTapeBackfill.FormatDateList(audit.Partial, maxInline: 30))}");
 		if (audit.Missing.Count > 0)

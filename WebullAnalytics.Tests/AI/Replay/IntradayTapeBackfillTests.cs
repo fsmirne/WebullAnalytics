@@ -68,4 +68,60 @@ public class IntradayTapeBackfillTests
 			bars.Add(Bar(MarketTime.EtToUtc(t)));
 		Assert.False(IntradayTapeBackfill.IsBehind(bars, EtToUtc(2026, 11, 27, 15, 0)));
 	}
+
+	// A full 2026-10-20 session (09:30-15:59 ET, 390 bars) with volume 1000 except on the first zeroBars bars.
+	private static List<MinuteBar> FullSession(int zeroBars)
+	{
+		var bars = new List<MinuteBar>();
+		var i = 0;
+		for (var t = new DateTime(2026, 10, 20, 9, 30, 0); t <= new DateTime(2026, 10, 20, 15, 59, 0); t = t.AddMinutes(1), i++)
+			bars.Add(new MinuteBar(new DateTimeOffset(MarketTime.EtToUtc(t), TimeSpan.Zero), 100m, 100m, 100m, 100m, i < zeroBars ? 0 : 1000));
+		return bars;
+	}
+
+	[Fact]
+	public void SessionVolume_OneQuietMinute_Passes() => Assert.True(IntradayTapeBackfill.HasSessionVolume(FullSession(zeroBars: 1), "SPY", earlyClose: false));
+
+	[Fact]
+	public void SessionVolume_MisreadVolumeColumn_Fails() => Assert.False(IntradayTapeBackfill.HasSessionVolume(FullSession(zeroBars: 383), "SPY", earlyClose: false));
+
+	[Fact]
+	public void SessionVolume_JustOverOnePercent_Fails() => Assert.False(IntradayTapeBackfill.HasSessionVolume(FullSession(zeroBars: 4), "SPY", earlyClose: false));
+
+	[Theory]
+	[InlineData("SPXW")]
+	[InlineData("XSP")]
+	[InlineData("VIX")]
+	[InlineData("NDX")]
+	[InlineData("VXN")]
+	public void SessionVolume_IndexTapes_AreExempt(string ticker) => Assert.True(IntradayTapeBackfill.HasSessionVolume(FullSession(zeroBars: 390), ticker, earlyClose: false));
+
+	[Fact]
+	public void SessionVolume_HalfDay_IgnoresBarsAfterTheOneOClockClose()
+	{
+		// 2026-11-27: 210 session bars with volume, then 13:00-15:59 post-close bars at zero.
+		var bars = new List<MinuteBar>();
+		for (var t = new DateTime(2026, 11, 27, 9, 30, 0); t <= new DateTime(2026, 11, 27, 15, 59, 0); t = t.AddMinutes(1))
+			bars.Add(new MinuteBar(new DateTimeOffset(MarketTime.EtToUtc(t), TimeSpan.Zero), 100m, 100m, 100m, 100m, t.Hour < 13 ? 1000 : 0));
+		Assert.True(IntradayTapeBackfill.HasSessionVolume(bars, "SPY", earlyClose: true));
+	}
+
+	[Fact]
+	public void LooksComplete_FullSessionWithoutVolume_IsNotComplete()
+	{
+		var dir = Path.Combine(Path.GetTempPath(), $"IntradayTapeBackfillTests_{Guid.NewGuid():N}", "SPY");
+		try
+		{
+			var good = Path.Combine(dir, "2026-10-20.csv");
+			IntradayTapeBackfill.WriteIntradayCsv(good, FullSession(zeroBars: 0));
+			Assert.True(IntradayTapeBackfill.LooksComplete(good));
+
+			IntradayTapeBackfill.WriteIntradayCsv(good, FullSession(zeroBars: 383));
+			Assert.False(IntradayTapeBackfill.LooksComplete(good));
+		}
+		finally
+		{
+			Directory.Delete(Path.GetDirectoryName(dir)!, recursive: true);
+		}
+	}
 }

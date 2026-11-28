@@ -109,7 +109,14 @@ internal static class IntradayTapeBackfill
 			}
 			var path = Path.Combine(audit.IntradayDir, $"{d:yyyy-MM-dd}.csv");
 			var toWrite = (IReadOnlyList<MinuteBar>)bars;
-			if (partialSet.Contains(d) && File.Exists(path))
+			var existing = partialSet.Contains(d) && File.Exists(path) ? ReadIntradayCsv(path) : null;
+			if (existing != null && !HasSessionVolume(existing, inputTicker, MarketCalendar.IsEarlyClose(d)))
+			{
+				// The on-disk volume can't be trusted (a misread volume column), so its live-only bars can't either: replace
+				// the file with the re-pull instead of merging.
+				AnsiConsole.MarkupLine($"    [yellow]{d:yyyy-MM-dd}[/]: on-disk volume is invalid; replacing the file with the re-pull");
+			}
+			else if (existing != null)
 			{
 				// Merge, don't choose: union the partial live capture with the re-pull so the day becomes a
 				// strict superset of both. The re-pull (authoritative SIP) wins on overlapping minutes;
@@ -117,7 +124,7 @@ internal static class IntradayTapeBackfill
 				// RTH bars captured during a massive dropout — are preserved. This always supersedes the
 				// partial, fixing the old guard that kept a partial forever whenever the live file held any one
 				// minute the re-pull lacked, even when the re-pull was more complete through the close.
-				var merged = ReadIntradayCsv(path).ToDictionary(b => b.Timestamp.UtcDateTime);
+				var merged = existing.ToDictionary(b => b.Timestamp.UtcDateTime);
 				foreach (var b in bars) merged[b.Timestamp.UtcDateTime] = b;
 				toWrite = merged.Values.OrderBy(b => b.Timestamp.UtcDateTime).ToList();
 			}
@@ -334,8 +341,11 @@ internal static class IntradayTapeBackfill
 	/// so sealed.json grows into an authoritative ledger of all known-good dates rather than only the
 	/// subset this command happens to write via massive.com. This auto-heals gaps left by older builds
 	/// (and by the live capture, which writes CSVs but never touches sealed.json) without needing a
-	/// separate reconcile command.</summary>
-	internal static IntradayAuditResult AuditIntraday(string inputTicker, DateTime earliestNy, DateTime endNyExclusive)
+	/// separate reconcile command.
+	/// <para><paramref name="reverifySealed"/> (`wa ai history --audit`) re-checks sealed days too and unseals any that no longer
+	/// pass <see cref="LooksComplete"/> — e.g. days sealed before the volume check existed — so the next backfill repairs them.
+	/// The nightly path trusts the seal and reads only unsealed files.</para></summary>
+	internal static IntradayAuditResult AuditIntraday(string inputTicker, DateTime earliestNy, DateTime endNyExclusive, bool reverifySealed = false)
 	{
 		var intradayDir = Path.Combine(Program.ResolvePath("data/intraday"), inputTicker);
 		var sealedPath = Path.Combine(intradayDir, "sealed.json");
@@ -344,27 +354,29 @@ internal static class IntradayTapeBackfill
 		var complete = new List<DateTime>();
 		var partial = new List<DateTime>();
 		var missing = new List<DateTime>();
+		var unsealed = new List<DateTime>();
 		var sealedDirty = false;
 		for (var d = earliestNy; d < endNyExclusive; d = d.AddDays(1))
 		{
 			if (!MarketCalendar.IsOpen(d)) continue;
 			var path = Path.Combine(intradayDir, $"{d:yyyy-MM-dd}.csv");
 			if (!File.Exists(path)) { missing.Add(d); continue; }
-			if (sealedDates.Contains(d)) { complete.Add(d); continue; }
+			var isSealed = sealedDates.Contains(d);
+			if (isSealed && !reverifySealed) { complete.Add(d); continue; }
 			if (LooksComplete(path))
 			{
 				complete.Add(d);
-				sealedDates.Add(d);
-				sealedDirty = true;
+				if (!isSealed) { sealedDates.Add(d); sealedDirty = true; }
 				continue;
 			}
+			if (isSealed) { sealedDates.Remove(d); unsealed.Add(d); sealedDirty = true; }
 			partial.Add(d);
 		}
 
 		if (sealedDirty)
 			SaveSealedManifest(sealedPath, sealedDates);
 
-		return new IntradayAuditResult(intradayDir, sealedPath, sealedDates, complete, partial, missing);
+		return new IntradayAuditResult(intradayDir, sealedPath, sealedDates, complete, partial, missing, unsealed);
 	}
 
 	internal static string FormatDateList(IReadOnlyList<DateTime> dates, int maxInline)
@@ -383,7 +395,8 @@ internal static class IntradayTapeBackfill
 		HashSet<DateTime> SealedDates,
 		List<DateTime> Complete,
 		List<DateTime> Partial,
-		List<DateTime> Missing);
+		List<DateTime> Missing,
+		List<DateTime> Unsealed);
 
 	/// <summary>Reads the per-ticker sealed manifest at <c>data/intraday/<TICKER>/sealed.json</c>.
 	/// Records every date this command has successfully pulled from massive.com so subsequent runs
@@ -530,7 +543,8 @@ internal static class IntradayTapeBackfill
 	/// <c>webull-first-bar-of-day-is-0931</c>, Webull's option chart endpoint stamps the first bar
 	/// at 09:31 ET. Underlying intraday CSVs currently always have a 09:30 print (cash index ticks
 	/// continuously), so this doesn't change current behavior; it just makes the audit safe to point
-	/// at option CSVs later without false-negatives.</para></summary>
+	/// at option CSVs later without false-negatives.</para>
+	/// <para>A tape that should carry volume must also pass <see cref="HasSessionVolume"/>; the ticker is the file's directory name.</para></summary>
 	internal static bool LooksComplete(string path)
 	{
 		if (!File.Exists(path)) return false;
@@ -562,9 +576,36 @@ internal static class IntradayTapeBackfill
 		var earlyClose = DateTime.TryParseExact(Path.GetFileNameWithoutExtension(path), "yyyy-MM-dd",
 			CultureInfo.InvariantCulture, DateTimeStyles.None, out var day) && MarketCalendar.IsEarlyClose(day);
 
-		if (earlyClose)
-			return lastRthMinute >= earlyCloseMinute && rthCount >= 200;
-		return lastRthMinute >= regularCloseMinute && rthCount >= 380;
+		var sessionComplete = earlyClose ? lastRthMinute >= earlyCloseMinute && rthCount >= 200 : lastRthMinute >= regularCloseMinute && rthCount >= 380;
+		var ticker = Path.GetFileName(Path.GetDirectoryName(Path.GetFullPath(path))) ?? "";
+		return sessionComplete && HasSessionVolume(bars, ticker, earlyClose);
+	}
+
+	/// <summary>Index tapes carry no volume: the cash-settled index roots (SPX family, NDX, VIX, …) and VXN.</summary>
+	internal static bool TapeCarriesVolume(string ticker) => !OptionSettlement.IsCashSettledIndex(ticker) && !string.Equals(ticker, "VXN", StringComparison.OrdinalIgnoreCase);
+
+	// At most 1% of a session's bars may have zero volume. Measured on every stored source-fed tape through 2026-11: SPY, QQQ
+	// and AAPL show at most 1 zero-volume minute a session, while every file written by the column-shifted live parser shows 10+.
+	private const double MaxZeroVolumeFraction = 0.01;
+
+	/// <summary>False when a tape that should carry volume has more than <see cref="MaxZeroVolumeFraction"/> of its session
+	/// bars (09:30 to the close: 16:00, 13:00 on a half-day) at zero volume — the signature of a source whose volume column was
+	/// misread. Such a day is not complete: the backfill re-pulls it and replaces the file.</summary>
+	internal static bool HasSessionVolume(IReadOnlyList<MinuteBar> bars, string ticker, bool earlyClose)
+	{
+		if (!TapeCarriesVolume(ticker)) return true;
+		var openMinute = 9 * 60 + 30;
+		var closeMinute = earlyClose ? 13 * 60 : 16 * 60;
+		int session = 0, zero = 0;
+		foreach (var b in bars)
+		{
+			var et = MarketTime.ToEt(b.Timestamp);
+			var m = et.Hour * 60 + et.Minute;
+			if (m < openMinute || m >= closeMinute) continue;
+			session++;
+			if (b.Volume <= 0) zero++;
+		}
+		return session > 0 && zero <= session * MaxZeroVolumeFraction;
 	}
 
 	/// <summary>True when today's on-disk RTH tape for <paramref name="ticker"/> ends before the last completed

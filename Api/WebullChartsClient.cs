@@ -261,67 +261,113 @@ internal static class WebullChartsClient
 		}
 	}
 
-	/// <summary>Parses Webull's option-chart row schema: <c>ts,open,close,high,low,prevClose,volume,iv</c>. Same
-	/// 8-column shape as <see cref="ParseChartsMiniResponse"/>'s underlying schema except the trailing column is
-	/// implied volatility (percentage units) instead of VWAP. Rows that fail OHLC sanity are dropped silently.</summary>
-	internal static IReadOnlyList<OptionMinuteBar> ParseOptionChartResponse(string json, long derivativeId)
+	/// <summary>One minute row in the layout every Webull chart endpoint serves (<c>charts/query</c>, <c>charts/query-mini</c>,
+	/// <c>option/chart/kdata</c>): <c>ts,open,close,high,low,prevClose,volume,last</c>. <c>prevClose</c> is the previous bar's
+	/// close (skipped); <c>last</c> is the bar's VWAP on underlying charts and its implied volatility (percent) on option charts.
+	/// Volume and <c>last</c> may be the literal <c>null</c> (a cash index has no volume).</summary>
+	internal readonly record struct ChartRow(long UnixSec, decimal Open, decimal Close, decimal High, decimal Low, long Volume, decimal? Last);
+
+	/// <summary><see cref="ChartRowStatus.Malformed"/>: the row does not have the expected layout (column count, an integer
+	/// volume). <see cref="ChartRowStatus.Inconsistent"/>: it parses but high/low don't bound open/close — a bad print, dropped.</summary>
+	internal enum ChartRowStatus { Ok, Malformed, Inconsistent }
+
+	private const int ChartRowColumns = 8;
+
+	internal static IReadOnlyList<MinuteBar> ParseChartsResponse(string json, long tickerId) => ParseChartRows(json, tickerId, "charts").Select(ToMinuteBar).ToList();
+
+	internal static IReadOnlyList<MinuteBar> ParseChartsMiniResponse(string json, long tickerId) => ParseChartRows(json, tickerId, "charts (mini)").Select(ToMinuteBar).ToList();
+
+	internal static MinuteBar ToMinuteBar(ChartRow r) => new(BarStart(r.UnixSec), r.Open, r.High, r.Low, r.Close, r.Volume);
+
+	internal static IReadOnlyList<OptionMinuteBar> ParseOptionChartResponse(string json, long derivativeId) =>
+		ParseChartRows(json, derivativeId, "option chart").Select(r => new OptionMinuteBar(BarStart(r.UnixSec), r.Open, r.High, r.Low, r.Close, r.Volume, r.Last)).ToList();
+
+	private static DateTimeOffset BarStart(long unixSec) => DateTimeOffset.FromUnixTimeSeconds(unixSec).Add(WebullBarShift);
+
+	/// <summary>The rows of <paramref name="id"/>'s envelope (or the first envelope), oldest-first. Inconsistent rows are dropped.
+	/// When the response no longer matches <see cref="ChartRow"/>'s layout — any malformed row, or most rows inconsistent (a column
+	/// reorder among the prices) — it prints a warning and returns nothing, so a format change can never be written to disk as bars.
+	/// This guard exists because the live endpoint's layout gained the prevClose column while the old parser still read volume
+	/// from column 5: from 2026-05 every bar captured live stored the previous close as its volume (0 unless a whole dollar).</summary>
+	private static List<ChartRow> ParseChartRows(string json, long id, string source)
 	{
-		List<OptionMinuteBar> bars;
+		var rows = new List<ChartRow>();
 		try
 		{
 			using var doc = JsonDocument.Parse(json);
 			var root = doc.RootElement;
-			if (root.ValueKind != JsonValueKind.Array || root.GetArrayLength() == 0)
-				return Array.Empty<OptionMinuteBar>();
+			if (root.ValueKind != JsonValueKind.Array || root.GetArrayLength() == 0) return rows;
 
 			var envelope = root[0];
-			if (!envelope.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array)
-				return Array.Empty<OptionMinuteBar>();
-
-			bars = new List<OptionMinuteBar>(data.GetArrayLength());
-			foreach (var row in data.EnumerateArray())
+			foreach (var entry in root.EnumerateArray())
 			{
-				if (row.ValueKind != JsonValueKind.String) continue;
-				var s = row.GetString();
+				if (entry.TryGetProperty("tickerId", out var tid) && tid.TryGetInt64(out var entryId) && entryId == id) { envelope = entry; break; }
+			}
+			if (!envelope.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array) return rows;
+
+			var total = 0;
+			var inconsistent = 0;
+			string? malformedSample = null;
+			string? inconsistentSample = null;
+			foreach (var element in data.EnumerateArray())
+			{
+				var s = element.ValueKind == JsonValueKind.String ? element.GetString() : element.GetRawText();
 				if (string.IsNullOrEmpty(s)) continue;
-				var parsed = ParseOptionBarRow(s);
-				if (parsed != null) bars.Add(parsed);
+				total++;
+				switch (TryParseChartRow(s, out var row))
+				{
+					case ChartRowStatus.Ok: rows.Add(row); break;
+					case ChartRowStatus.Malformed: malformedSample ??= s; break;
+					case ChartRowStatus.Inconsistent: inconsistent++; inconsistentSample ??= s; break;
+				}
+			}
+
+			var drift = malformedSample ?? (inconsistent * 2 > total ? inconsistentSample : null);
+			if (drift != null)
+			{
+				Console.WriteLine($"WARNING: Webull {source} data for id {id} no longer matches the expected row layout ts,open,close,high,low,prevClose,volume,vwap|iv (e.g. \"{drift}\"). Discarded all {total} rows so no bad bars are stored; the parser in Api/WebullChartsClient.cs needs updating.");
+				rows.Clear();
+				return rows;
 			}
 		}
 		catch (JsonException ex)
 		{
-			Console.WriteLine($"Webull option chart: failed to parse response for derivativeId {derivativeId}: {ex.Message}");
-			return Array.Empty<OptionMinuteBar>();
+			Console.WriteLine($"Webull {source}: failed to parse response for id {id}: {ex.Message}");
+			rows.Clear();
+			return rows;
 		}
 
-		bars.Sort((a, b) => a.Timestamp.CompareTo(b.Timestamp));
-		return bars;
+		rows.Sort((a, b) => a.UnixSec.CompareTo(b.UnixSec));
+		return rows;
 	}
 
-	internal static OptionMinuteBar? ParseOptionBarRow(string row)
+	/// <summary>Parses one <see cref="ChartRow"/>. Strict on layout: exactly <see cref="ChartRowColumns"/> columns, an integer
+	/// timestamp, decimal prices, and a non-negative integer volume (or <c>null</c>) — a price landing in the volume column fails
+	/// here instead of being truncated into a share count.</summary>
+	internal static ChartRowStatus TryParseChartRow(string row, out ChartRow parsed)
 	{
+		parsed = default;
 		var parts = row.Split(',');
-		if (parts.Length < 7) return null;
+		if (parts.Length != ChartRowColumns) return ChartRowStatus.Malformed;
+		if (!long.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var unixSec)) return ChartRowStatus.Malformed;
+		if (!TryParseDec(parts[1], out var open) || !TryParseDec(parts[2], out var close) || !TryParseDec(parts[3], out var high) || !TryParseDec(parts[4], out var low)) return ChartRowStatus.Malformed;
 
-		if (!long.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var unixSec)) return null;
-		if (!TryParseDec(parts[1], out var open)) return null;
-		if (!TryParseDec(parts[2], out var close)) return null;
-		if (!TryParseDec(parts[3], out var high)) return null;
-		if (!TryParseDec(parts[4], out var low)) return null;
-		// parts[5] is prevClose — skipped.
 		long volume = 0;
-		if (!string.Equals(parts[6], "null", StringComparison.OrdinalIgnoreCase))
-			long.TryParse(parts[6], NumberStyles.Integer | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out volume);
+		if (!IsNull(parts[6]) && !long.TryParse(parts[6], NumberStyles.None, CultureInfo.InvariantCulture, out volume)) return ChartRowStatus.Malformed;
 
-		decimal? iv = null;
-		if (parts.Length >= 8 && !string.Equals(parts[7], "null", StringComparison.OrdinalIgnoreCase) && TryParseDec(parts[7], out var ivParsed))
-			iv = ivParsed;
+		decimal? last = null;
+		if (!IsNull(parts[7]))
+		{
+			if (!TryParseDec(parts[7], out var lastValue)) return ChartRowStatus.Malformed;
+			last = lastValue;
+		}
 
-		if (high < Math.Max(open, close) || low > Math.Min(open, close)) return null;
-
-		var timestamp = DateTimeOffset.FromUnixTimeSeconds(unixSec).Add(WebullBarShift);
-		return new OptionMinuteBar(timestamp, open, high, low, close, Math.Max(0, volume), iv);
+		if (high < Math.Max(open, close) || low > Math.Min(open, close)) return ChartRowStatus.Inconsistent;
+		parsed = new ChartRow(unixSec, open, close, high, low, volume, last);
+		return ChartRowStatus.Ok;
 	}
+
+	private static bool IsNull(string s) => string.Equals(s, "null", StringComparison.OrdinalIgnoreCase);
 
 	/// <summary>Backward-walking pagination over <see cref="FetchHistoricalMinuteBarsAsync"/>. Single-shot
 	/// historical fetches anchored at deep past dates (>6 months back) silently truncate to a single
@@ -379,153 +425,6 @@ internal static class WebullChartsClient
 		foreach (var b in allBars.Values) sorted.Add(b);
 		sorted.Sort((a, b) => a.Timestamp.CompareTo(b.Timestamp));
 		return sorted;
-	}
-
-	/// <summary>Parses <c>query-mini</c>'s 8-column row schema: <c>ts,open,close,high,low,prevClose,volume,vwap</c>.
-	/// Distinct from <see cref="ParseChartsResponse"/> which handles the live <c>query</c> endpoint's
-	/// 6/7-column schema without the <c>prevClose</c> field. Rows that fail OHLC sanity (high <
-	/// max(open,close) or low > min(open,close)) are dropped silently rather than mis-parsed.</summary>
-	internal static IReadOnlyList<MinuteBar> ParseChartsMiniResponse(string json, long tickerId)
-	{
-		List<MinuteBar> bars;
-		try
-		{
-			using var doc = JsonDocument.Parse(json);
-			var root = doc.RootElement;
-			if (root.ValueKind != JsonValueKind.Array || root.GetArrayLength() == 0)
-				return Array.Empty<MinuteBar>();
-
-			var envelope = root[0];
-			if (!envelope.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array)
-				return Array.Empty<MinuteBar>();
-
-			bars = new List<MinuteBar>(data.GetArrayLength());
-			foreach (var row in data.EnumerateArray())
-			{
-				if (row.ValueKind != JsonValueKind.String) continue;
-				var s = row.GetString();
-				if (string.IsNullOrEmpty(s)) continue;
-				var parsed = ParseMiniBarRow(s);
-				if (parsed != null) bars.Add(parsed);
-			}
-		}
-		catch (JsonException ex)
-		{
-			Console.WriteLine($"Webull charts (mini): failed to parse response for tickerId {tickerId}: {ex.Message}");
-			return Array.Empty<MinuteBar>();
-		}
-
-		bars.Sort((a, b) => a.Timestamp.CompareTo(b.Timestamp));
-		return bars;
-	}
-
-	internal static MinuteBar? ParseMiniBarRow(string row)
-	{
-		var parts = row.Split(',');
-		if (parts.Length < 7) return null;
-
-		if (!long.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var unixSec)) return null;
-		if (!TryParseDec(parts[1], out var open)) return null;
-		if (!TryParseDec(parts[2], out var close)) return null;
-		if (!TryParseDec(parts[3], out var high)) return null;
-		if (!TryParseDec(parts[4], out var low)) return null;
-		// parts[5] is prevClose — skipped.
-		// parts[6] is volume; SPX index always returns the literal "null" string here.
-		long volume = 0;
-		if (!string.Equals(parts[6], "null", StringComparison.OrdinalIgnoreCase))
-			long.TryParse(parts[6], NumberStyles.Integer | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out volume);
-
-		if (high < Math.Max(open, close) || low > Math.Min(open, close)) return null;
-
-		var timestamp = DateTimeOffset.FromUnixTimeSeconds(unixSec).Add(WebullBarShift);
-		return new MinuteBar(timestamp, open, high, low, close, Math.Max(0, volume));
-	}
-
-	internal static IReadOnlyList<MinuteBar> ParseChartsResponse(string json, long tickerId)
-	{
-		List<MinuteBar> bars;
-		try
-		{
-			using var doc = JsonDocument.Parse(json);
-			var root = doc.RootElement;
-			if (root.ValueKind != JsonValueKind.Array || root.GetArrayLength() == 0)
-				return Array.Empty<MinuteBar>();
-
-			// Endpoint can be batched (tickerIds=a,b,c) so the response is an array of per-ticker
-			// envelopes. We pass a single id so taking the first entry that matches (or just the
-			// first envelope) is sufficient.
-			JsonElement envelope = default;
-			var found = false;
-			foreach (var entry in root.EnumerateArray())
-			{
-				if (entry.TryGetProperty("tickerId", out var tid) && tid.TryGetInt64(out var id) && id == tickerId)
-				{
-					envelope = entry;
-					found = true;
-					break;
-				}
-			}
-			if (!found) envelope = root[0];
-
-			if (!envelope.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array)
-				return Array.Empty<MinuteBar>();
-
-			bars = new List<MinuteBar>(data.GetArrayLength());
-			foreach (var row in data.EnumerateArray())
-			{
-				if (row.ValueKind != JsonValueKind.String) continue;
-				var s = row.GetString();
-				if (string.IsNullOrEmpty(s)) continue;
-				var parsed = ParseBarRow(s);
-				if (parsed != null) bars.Add(parsed);
-			}
-		}
-		catch (JsonException ex)
-		{
-			Console.WriteLine($"Webull charts: failed to parse response for tickerId {tickerId}: {ex.Message}");
-			return Array.Empty<MinuteBar>();
-		}
-
-		bars.Sort((a, b) => a.Timestamp.CompareTo(b.Timestamp));
-		return bars;
-	}
-
-	/// <summary>Parses one row of Webull's chart data array. Rows are comma-separated with the
-	/// observed-in-the-wild ordering <c>time,open,close,high,low,volume[,vwap]</c>. We sanity-check the
-	/// ordering by requiring <c>high ≥ max(open, close)</c> and <c>low ≤ min(open, close)</c>; if that
-	/// fails we try the alternative <c>time,open,high,low,close,volume</c> before giving up on the row.
-	/// Returns null on any unparseable field — caller can drop the row silently.</summary>
-	internal static MinuteBar? ParseBarRow(string row)
-	{
-		var parts = row.Split(',');
-		if (parts.Length < 6) return null;
-
-		if (!long.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var unixSec)) return null;
-		if (!TryParseDec(parts[1], out var open)) return null;
-		if (!TryParseDec(parts[2], out var second)) return null;
-		if (!TryParseDec(parts[3], out var third)) return null;
-		if (!TryParseDec(parts[4], out var fourth)) return null;
-		long.TryParse(parts[5], NumberStyles.Integer | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var volume);
-
-		decimal close, high, low;
-		// Primary ordering: t,o,c,h,l,v
-		var primaryClose = second; var primaryHigh = third; var primaryLow = fourth;
-		var primaryOk = primaryHigh >= Math.Max(open, primaryClose) && primaryLow <= Math.Min(open, primaryClose);
-		if (primaryOk)
-		{
-			close = primaryClose; high = primaryHigh; low = primaryLow;
-		}
-		else
-		{
-			// Fallback ordering: t,o,h,l,c,v
-			var altHigh = second; var altLow = third; var altClose = fourth;
-			var altOk = altHigh >= Math.Max(open, altClose) && altLow <= Math.Min(open, altClose);
-			if (!altOk) return null;
-			close = altClose; high = altHigh; low = altLow;
-		}
-
-		var timestamp = DateTimeOffset.FromUnixTimeSeconds(unixSec).Add(WebullBarShift);
-		return new MinuteBar(timestamp, open, high, low, close, Math.Max(0, volume));
 	}
 
 	private static bool TryParseDec(string s, out decimal value) =>

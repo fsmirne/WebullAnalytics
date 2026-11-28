@@ -4,9 +4,9 @@ namespace WebullAnalytics.AI.Sources;
 /// bars scaled into index units, since the index has no extended-hours session. The one place this splice happens —
 /// the live capture, the `wa ai history` backfill and the sniffed-SPX import all route through <see cref="Merge"/>.
 ///
-/// <para>Every bar it emits carries volume 0. An index has no volume: Webull's SPX feed leaves it 0 except for a
-/// few stray bars per day whose "volume" is the price (2026-10-19: 7700 at 13:22, 7703 at 13:28), and the scaled
-/// SPY bars would otherwise carry SPY's share volume into an SPX file. Both are wrong data for the index, and any
+/// <para>Every bar it emits carries volume 0. An index has no volume: Webull's SPX feed leaves it null, and the scaled
+/// SPY bars would otherwise carry SPY's share volume into an SPX file. (The stray bars once seen here whose "volume" was
+/// the price, 2026-10-19: 7700 at 13:22, were the live chart parser reading the previous-close column as volume.) Both are wrong data for the index, and any
 /// volume-weighted consumer read them as real (see <see cref="SessionVwap"/>).</para></summary>
 internal static class SpxFamilyTape
 {
