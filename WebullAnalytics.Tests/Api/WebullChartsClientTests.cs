@@ -18,7 +18,7 @@ public class WebullChartsClientTests
 		Assert.Equal(731.01m, row.Low);
 		// Column 5 is the previous bar's close (731.00) — the old parser stored it as volume.
 		Assert.Equal(812, row.Volume);
-		Assert.Equal(728.43m, row.Last);
+		Assert.Equal(728.43m, row.Vwap);
 	}
 
 	[Fact]
@@ -44,21 +44,12 @@ public class WebullChartsClientTests
 	{
 		Assert.Equal(WebullChartsClient.ChartRowStatus.Ok, WebullChartsClient.TryParseChartRow("1747837800,5125.50,5128.25,5131.00,5123.75,5125.00,null,null", out var row));
 		Assert.Equal(0, row.Volume);
-		Assert.Null(row.Last);
+		Assert.Null(row.Vwap);
 	}
 
 	[Fact]
 	public void TryParseChartRow_HighBelowClose_IsInconsistent() =>
 		Assert.Equal(WebullChartsClient.ChartRowStatus.Inconsistent, WebullChartsClient.TryParseChartRow("1779806220,22.70,22.80,22.50,22.60,22.60,76,15.75", out _));
-
-	[Fact]
-	public void ParseOptionChartResponse_LastColumnIsIv()
-	{
-		var bars = WebullChartsClient.ParseOptionChartResponse("""[{"data": ["1779806220,22.70,22.80,23.91,22.60,22.60,76,15.75"]}]""", 1);
-		Assert.Single(bars);
-		Assert.Equal(76, bars[0].Volume);
-		Assert.Equal(15.75m, bars[0].ImpliedVolatility);
-	}
 
 	[Fact]
 	public void ParseChartsResponse_EmptyArray_ReturnsEmpty()

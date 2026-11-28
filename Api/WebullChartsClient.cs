@@ -14,7 +14,6 @@ internal static class WebullChartsClient
 {
 	private const string ChartsQueryUrl = "https://quotes-gw.webullfintech.com/api/quote/charts/query";
 	private const string ChartsQueryMiniUrl = "https://quotes-gw.webullfintech.com/api/quote/charts/query-mini";
-	private const string OptionChartKdataUrl = "https://quotes-gw.webullfintech.com/api/quote/option/chart/kdata";
 
 	// Webull stamps each minute bar with the END of its aggregate window (the 09:31:00 bar covers
 	// the 09:30→09:31 ET minute, containing the auction-cleared open). Polygon, ThinkOrSwim, and
@@ -199,73 +198,10 @@ internal static class WebullChartsClient
 		}
 	}
 
-	/// <summary>Fetches up to <paramref name="count"/> minute bars for a single option contract identified by its
-	/// Webull <paramref name="derivativeId"/>. When <paramref name="anchorUnixSec"/> is null, returns the most-recent
-	/// window (live mode); otherwise anchors at-or-before the given second-precision Unix timestamp for historical
-	/// pulls. Returns oldest-first, sorted by timestamp. Each bar carries the contract's implied volatility (the
-	/// trailing column Webull inlines in its option chart rows).
-	///
-	/// <paramref name="derivativeId"/> is Webull's per-contract integer ID — distinct from the underlying's
-	/// <c>tickerId</c>. It comes from <see cref="WebullOptionsClient.FetchChainAsync"/>'s <c>DerivativeIds</c>
-	/// dictionary or from the <c>tickerId</c> field on a strategy/list contract entry.
-	///
-	/// Header handling mirrors <see cref="FetchHistoricalMinuteBarsAsync"/>: drops the per-URL <c>x-s</c>/<c>x-sv</c>
-	/// signatures from a sniffed config (they were computed for a different URL and would otherwise truncate the
-	/// response) and overrides <c>t_time</c> with the current wall clock.</summary>
-	public static async Task<IReadOnlyList<OptionMinuteBar>> FetchOptionContractMinuteBarsAsync(
-		ApiConfig config,
-		long derivativeId,
-		int count,
-		long? anchorUnixSec,
-		CancellationToken cancellationToken)
-	{
-		if (count <= 0) return Array.Empty<OptionMinuteBar>();
-
-		var url = anchorUnixSec.HasValue
-			? $"{OptionChartKdataUrl}?derivativeId={derivativeId}&type=1m&count={count}&timestamp={anchorUnixSec.Value}"
-			: $"{OptionChartKdataUrl}?derivativeId={derivativeId}&type=1m&count={count}";
-
-		var request = new HttpRequestMessage(HttpMethod.Get, url);
-		foreach (var (key, value) in DefaultHeaders) request.Headers.TryAddWithoutValidation(key, value);
-		foreach (var (key, value) in config.Webull.Headers)
-		{
-			if (string.Equals(key, "x-s", StringComparison.OrdinalIgnoreCase)) continue;
-			if (string.Equals(key, "x-sv", StringComparison.OrdinalIgnoreCase)) continue;
-			if (string.Equals(key, "t_time", StringComparison.OrdinalIgnoreCase)) continue;
-			request.Headers.TryAddWithoutValidation(key, value);
-		}
-		request.Headers.TryAddWithoutValidation("t_time", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture));
-
-		HttpResponseMessage response;
-		try
-		{
-			response = await SharedClient.SendAsync(request, cancellationToken);
-		}
-		catch (Exception ex)
-		{
-			if (ex is OperationCanceledException) throw;
-			Console.WriteLine($"Webull option chart: request failed for derivativeId {derivativeId}: {ex.Message}");
-			return Array.Empty<OptionMinuteBar>();
-		}
-
-		using (response)
-		{
-			if (!response.IsSuccessStatusCode)
-			{
-				Console.WriteLine($"Webull option chart: received {(int)response.StatusCode} for derivativeId {derivativeId}. {WebullStatusHint.For(response.StatusCode)}");
-				return Array.Empty<OptionMinuteBar>();
-			}
-
-			var json = await response.Content.ReadAsStringAsync(cancellationToken);
-			return ParseOptionChartResponse(json, derivativeId);
-		}
-	}
-
-	/// <summary>One minute row in the layout every Webull chart endpoint serves (<c>charts/query</c>, <c>charts/query-mini</c>,
-	/// <c>option/chart/kdata</c>): <c>ts,open,close,high,low,prevClose,volume,last</c>. <c>prevClose</c> is the previous bar's
-	/// close (skipped); <c>last</c> is the bar's VWAP on underlying charts and its implied volatility (percent) on option charts.
-	/// Volume and <c>last</c> may be the literal <c>null</c> (a cash index has no volume).</summary>
-	internal readonly record struct ChartRow(long UnixSec, decimal Open, decimal Close, decimal High, decimal Low, long Volume, decimal? Last);
+	/// <summary>One minute row in the layout both Webull chart endpoints serve (<c>charts/query</c>, <c>charts/query-mini</c>):
+	/// <c>ts,open,close,high,low,prevClose,volume,vwap</c>. <c>prevClose</c> is the previous bar's close (skipped). Volume and
+	/// <c>vwap</c> may be the literal <c>null</c> (a cash index has no volume).</summary>
+	internal readonly record struct ChartRow(long UnixSec, decimal Open, decimal Close, decimal High, decimal Low, long Volume, decimal? Vwap);
 
 	/// <summary><see cref="ChartRowStatus.Malformed"/>: the row does not have the expected layout (column count, an integer
 	/// volume). <see cref="ChartRowStatus.Inconsistent"/>: it parses but high/low don't bound open/close — a bad print, dropped.</summary>
@@ -278,9 +214,6 @@ internal static class WebullChartsClient
 	internal static IReadOnlyList<MinuteBar> ParseChartsMiniResponse(string json, long tickerId) => ParseChartRows(json, tickerId, "charts (mini)").Select(ToMinuteBar).ToList();
 
 	internal static MinuteBar ToMinuteBar(ChartRow r) => new(BarStart(r.UnixSec), r.Open, r.High, r.Low, r.Close, r.Volume);
-
-	internal static IReadOnlyList<OptionMinuteBar> ParseOptionChartResponse(string json, long derivativeId) =>
-		ParseChartRows(json, derivativeId, "option chart").Select(r => new OptionMinuteBar(BarStart(r.UnixSec), r.Open, r.High, r.Low, r.Close, r.Volume, r.Last)).ToList();
 
 	private static DateTimeOffset BarStart(long unixSec) => DateTimeOffset.FromUnixTimeSeconds(unixSec).Add(WebullBarShift);
 
@@ -325,7 +258,7 @@ internal static class WebullChartsClient
 			var drift = malformedSample ?? (inconsistent * 2 > total ? inconsistentSample : null);
 			if (drift != null)
 			{
-				Console.WriteLine($"WARNING: Webull {source} data for id {id} no longer matches the expected row layout ts,open,close,high,low,prevClose,volume,vwap|iv (e.g. \"{drift}\"). Discarded all {total} rows so no bad bars are stored; the parser in Api/WebullChartsClient.cs needs updating.");
+				Console.WriteLine($"WARNING: Webull {source} data for id {id} no longer matches the expected row layout ts,open,close,high,low,prevClose,volume,vwap (e.g. \"{drift}\"). Discarded all {total} rows so no bad bars are stored; the parser in Api/WebullChartsClient.cs needs updating.");
 				rows.Clear();
 				return rows;
 			}
@@ -355,15 +288,15 @@ internal static class WebullChartsClient
 		long volume = 0;
 		if (!IsNull(parts[6]) && !long.TryParse(parts[6], NumberStyles.None, CultureInfo.InvariantCulture, out volume)) return ChartRowStatus.Malformed;
 
-		decimal? last = null;
+		decimal? vwap = null;
 		if (!IsNull(parts[7]))
 		{
-			if (!TryParseDec(parts[7], out var lastValue)) return ChartRowStatus.Malformed;
-			last = lastValue;
+			if (!TryParseDec(parts[7], out var vwapValue)) return ChartRowStatus.Malformed;
+			vwap = vwapValue;
 		}
 
 		if (high < Math.Max(open, close) || low > Math.Min(open, close)) return ChartRowStatus.Inconsistent;
-		parsed = new ChartRow(unixSec, open, close, high, low, volume, last);
+		parsed = new ChartRow(unixSec, open, close, high, low, volume, vwap);
 		return ChartRowStatus.Ok;
 	}
 
