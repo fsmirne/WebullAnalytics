@@ -413,7 +413,7 @@ internal sealed class AIHistoryCommand : AsyncCommand<AIHistorySettings>
 			return 1;
 		}
 
-		var spxByDate = IntradayTapeBackfill.GroupBarsByNyDate(spxBars);
+		var spxByDate = WebullIntradayBars.GroupTapeBarsByNyDate(spxBars);
 		var earliestSpxDate = spxByDate.Keys.Min();
 		var latestSpxDate = spxByDate.Keys.Max();
 		AnsiConsole.MarkupLine($"  loaded {spxBars.Count} SPX bars covering {spxByDate.Count} trading day(s): {earliestSpxDate:yyyy-MM-dd} → {latestSpxDate:yyyy-MM-dd}");
@@ -474,7 +474,7 @@ internal sealed class AIHistoryCommand : AsyncCommand<AIHistorySettings>
 			return 1;
 		}
 		AnsiConsole.MarkupLine($"    massive returned {spyAllBars.Count} SPY bars across the range");
-		var spyByDate = IntradayTapeBackfill.GroupBarsByNyDate(spyAllBars);
+		var spyByDate = WebullIntradayBars.GroupTapeBarsByNyDate(spyAllBars);
 
 		var index = 0;
 		foreach (var d in needsWork)
@@ -524,7 +524,7 @@ internal sealed class AIHistoryCommand : AsyncCommand<AIHistorySettings>
 			return 1;
 		}
 
-		var byDate = IntradayTapeBackfill.GroupBarsByNyDate(sniffed);
+		var byDate = WebullIntradayBars.GroupTapeBarsByNyDate(sniffed);
 		AnsiConsole.MarkupLine($"  loaded {sniffed.Count} bars covering {byDate.Count} trading day(s): {byDate.Keys.Min():yyyy-MM-dd} → {byDate.Keys.Max():yyyy-MM-dd}");
 
 		var intradayDir = Path.Combine(Program.ResolvePath("data/intraday"), ticker);

@@ -178,7 +178,7 @@ internal static class IntradayTapeBackfill
 			// paginator as SPX (the method resolves VIX's chart id from ChartKnownTickerIds), no
 			// SPY merge (nothing tracks the VIX overnight, and the backtest reads it RTH-only).
 			var bars = await FetchSpxFamilyRthFromWebullAsync(apiConfig, ticker, startNyDate, endNyDate, cancellation);
-			return GroupBarsByNyDate(bars);
+			return WebullIntradayBars.GroupTapeBarsByNyDate(bars);
 		}
 		else if (IsYahooIntradayCapture(ticker))
 		{
@@ -189,7 +189,7 @@ internal static class IntradayTapeBackfill
 			AnsiConsole.MarkupLine($"    pulling {Markup.Escape(ticker)} trailing week from Yahoo");
 			var bars = await YahooOptionsClient.FetchIntradayMinuteBarsAsync(ticker, cancellation);
 			AnsiConsole.MarkupLine($"    Yahoo returned {bars.Count} {Markup.Escape(ticker)} bars");
-			return GroupBarsByNyDate(bars);
+			return WebullIntradayBars.GroupTapeBarsByNyDate(bars);
 		}
 		else
 		{
@@ -198,10 +198,10 @@ internal static class IntradayTapeBackfill
 			if (string.Equals(vendor, "webull", StringComparison.OrdinalIgnoreCase))
 			{
 				var deep = await FetchEquityDeepFromWebullAsync(apiConfig, ticker, startNyDate, endNyDate, cancellation);
-				return GroupBarsByNyDate(deep);
+				return WebullIntradayBars.GroupTapeBarsByNyDate(deep);
 			}
 			var bars = await FetchFromMassiveAsync(apiConfig, ticker, startNyDate, endNyDate, cancellation);
-			var byDate = GroupBarsByNyDate(bars);
+			var byDate = WebullIntradayBars.GroupTapeBarsByNyDate(bars);
 			// Default (auto): massive's SIP aggregates only reach ~2 years; fill any day it didn't return from
 			// Webull's query-mini paginator (the same one VIX/SPX use — walks back years with the captured
 			// session's signed requests). massive wins on days it served (higher-fidelity SIP); Webull fills the
@@ -214,7 +214,7 @@ internal static class IntradayTapeBackfill
 				if (gaps.Count > 0)
 				{
 					var deep = await FetchEquityDeepFromWebullAsync(apiConfig, ticker, gaps[0], gaps[^1], cancellation);
-					foreach (var (d, b) in GroupBarsByNyDate(deep))
+					foreach (var (d, b) in WebullIntradayBars.GroupTapeBarsByNyDate(deep))
 						if (!byDate.ContainsKey(d)) byDate[d] = b;
 				}
 			}
@@ -307,8 +307,8 @@ internal static class IntradayTapeBackfill
 	/// without an anchor for the ratio).</summary>
 	private static Dictionary<DateTime, List<MinuteBar>> MergeSpxAndSpyByDate(IReadOnlyList<MinuteBar> spxBars, IReadOnlyList<MinuteBar> spyBars)
 	{
-		var spxByDate = GroupBarsByNyDate(spxBars);
-		var spyByDate = GroupBarsByNyDate(spyBars);
+		var spxByDate = WebullIntradayBars.GroupTapeBarsByNyDate(spxBars);
+		var spyByDate = WebullIntradayBars.GroupTapeBarsByNyDate(spyBars);
 		var result = new Dictionary<DateTime, List<MinuteBar>>();
 		var allDates = new SortedSet<DateTime>(spxByDate.Keys);
 		foreach (var d in spyByDate.Keys) allDates.Add(d);
@@ -320,19 +320,6 @@ internal static class IntradayTapeBackfill
 			if (merged.Count > 0) result[d] = merged;
 		}
 		return result;
-	}
-
-	internal static Dictionary<DateTime, List<MinuteBar>> GroupBarsByNyDate(IReadOnlyList<MinuteBar> bars)
-	{
-		var by = new Dictionary<DateTime, List<MinuteBar>>();
-		foreach (var b in bars)
-		{
-			var d = MarketTime.ToEt(b.Timestamp).Date;
-			if (!by.TryGetValue(d, out var list)) by[d] = list = new List<MinuteBar>();
-			list.Add(b);
-		}
-		foreach (var list in by.Values) list.Sort((a, b) => a.Timestamp.CompareTo(b.Timestamp));
-		return by;
 	}
 
 	/// <summary>Walks every trading day in [earliestNy, endNyExclusive) (never today — live capture owns
@@ -489,25 +476,12 @@ internal static class IntradayTapeBackfill
 			return 1;
 		}
 
-		// Clamp to the 04:00 ET pre-market open. Webull's query-mini returns overnight-session bars
-		// (overnight=1) starting at 00:00 ET, but the canonical backfill files use massive's SPY which
-		// has no overnight — so keeping overnight here would make this day's pre-market window wider
-		// than every other day's and skew the tape signal's pre-market-open anchor. Drop < 04:00 ET so
-		// the file matches the rest of the dataset.
-		var premarketOpen = new TimeSpan(4, 0, 0);
-		var clamped = bars.Where(b => MarketTime.ToEt(b.Timestamp).TimeOfDay >= premarketOpen).ToList();
-		if (clamped.Count == 0)
-		{
-			AnsiConsole.MarkupLine("  [yellow]no bars at or after 04:00 ET[/] — nothing to write");
-			return 1;
-		}
-
 		// Merge into what's on disk (the live capture's bars), the fresh pull winning on overlap: a truncated
 		// page must never shrink today's file, now that `wa ai gate` triggers this capture unattended.
 		var path = Path.Combine(Program.ResolvePath("data/intraday"), ticker.ToUpperInvariant(), $"{todayNy:yyyy-MM-dd}.csv");
 		var existing = File.Exists(path) ? ReadIntradayCsv(path) : new List<MinuteBar>();
-		WriteIntradayCsv(path, IntradayBarCache.Merge(existing, clamped));
-		AnsiConsole.MarkupLine($"  [green]captured {clamped.Count} bar(s)[/] (04:00 ET → now) → data/intraday/{Markup.Escape(ticker)}/{todayNy:yyyy-MM-dd}.csv");
+		WriteIntradayCsv(path, IntradayBarCache.Merge(existing, bars));
+		AnsiConsole.MarkupLine($"  [green]captured {bars.Count} bar(s)[/] (04:00 ET → now) → data/intraday/{Markup.Escape(ticker)}/{todayNy:yyyy-MM-dd}.csv");
 		AnsiConsole.MarkupLine($"  [dim]not added to sealed.json (session incomplete); run `wa ai history {Markup.Escape(ticker)}` tomorrow to finalize + seal[/]");
 		return 0;
 	}

@@ -22,4 +22,15 @@ public class OvernightSessionTests
 	[Fact]
 	public void UsesEtNotTheInstantsOwnOffset() =>
 		Assert.True(WebullIntradayBars.IsOvernightSession(new DateTimeOffset(2026, 11, 23, 2, 0, 0, TimeSpan.Zero))); // 21:00 ET Sunday
+
+	[Fact]
+	public void TapeGroupingDropsOvernightBarsAndKeepsThePrePostMarketDay()
+	{
+		static MinuteBar Bar(DateTimeOffset ts) => new(ts, 1m, 1m, 1m, 1m, 1);
+		var bars = new[] { Bar(Et(22, 21, 0)), Bar(Et(23, 3, 59)), Bar(Et(23, 4, 0)), Bar(Et(23, 9, 30)), Bar(Et(23, 19, 59)), Bar(Et(23, 20, 0)), Bar(Et(23, 23, 0)) };
+		var byDate = WebullIntradayBars.GroupTapeBarsByNyDate(bars);
+		var day = Assert.Single(byDate);
+		Assert.Equal(new DateTime(2026, 11, 23), day.Key);
+		Assert.Equal(new[] { Et(23, 4, 0), Et(23, 9, 30), Et(23, 19, 59) }, day.Value.Select(b => b.Timestamp));
+	}
 }

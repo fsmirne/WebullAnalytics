@@ -214,8 +214,8 @@ internal static class WebullIntradayBars
 		}
 
 		// Group both series by NY date, then merge per date.
-		var primaryByDate = GroupByNyDate(primaryBars);
-		var spyByDate = GroupByNyDate(spyBars);
+		var primaryByDate = GroupTapeBarsByNyDate(primaryBars);
+		var spyByDate = GroupTapeBarsByNyDate(spyBars);
 		var result = new Dictionary<DateTime, List<MinuteBar>>();
 		var allDates = new SortedSet<DateTime>(primaryByDate.Keys);
 		foreach (var d in spyByDate.Keys) allDates.Add(d);
@@ -230,11 +230,15 @@ internal static class WebullIntradayBars
 		return result;
 	}
 
-	private static Dictionary<DateTime, List<MinuteBar>> GroupByNyDate(IReadOnlyList<MinuteBar> bars)
+	/// <summary>Groups tape bars by ET date, dropping overnight-session bars (<see cref="IsOvernightSession"/>): the stored intraday tape is the
+	/// 04:00–20:00 ET pre/regular/post-market day. Webull's query-mini always serves the overnight session, and from the 23/5 launch the SIP (massive)
+	/// does too; an overnight bar stamped 20:00–23:59 belongs to the NEXT trade date, so filing it by calendar date would put it in the wrong day.</summary>
+	internal static Dictionary<DateTime, List<MinuteBar>> GroupTapeBarsByNyDate(IReadOnlyList<MinuteBar> bars)
 	{
 		var byDate = new Dictionary<DateTime, List<MinuteBar>>();
 		foreach (var b in bars)
 		{
+			if (IsOvernightSession(b.Timestamp)) continue;
 			var d = MarketTime.ToEt(b.Timestamp).Date;
 			if (!byDate.TryGetValue(d, out var list)) byDate[d] = list = new List<MinuteBar>();
 			list.Add(b);
