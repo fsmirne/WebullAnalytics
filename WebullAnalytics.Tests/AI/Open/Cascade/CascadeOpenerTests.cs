@@ -880,6 +880,47 @@ public class CascadeOpenerTests
 		Assert.DoesNotContain(h.Ledger.Entries, e => e.Outcome == CascadeSignalLedger.Confirmed);
 	}
 
+	// ── What-if for an unconfirmed lead ──────────────────────────────────────────────────────────────────
+
+	private static CascadeOpener.WhatIf? WhatIf(CascadeLiveRead read, AIConfig? config = null) =>
+		CascadeOpener.UnconfirmedWhatIf(config ?? Config(), read, Ctx().Now, Today.AddHours(10).AddMinutes(45), hv: null, size: p => p);
+
+	[Fact]
+	public void ALeadOverTheTriggerWithoutItsGates_ShowsTheTradeItsBlockWouldOpen()
+	{
+		var whatIf = WhatIf(Lean(CascadeRegime.BullTrap, 70));
+		Assert.NotNull(whatIf);
+		Assert.Equal("BULL TRAP 70/100", whatIf!.TradeLabel);
+		Assert.StartsWith("unconfirmed — 70/100 clears the trigger (65)", whatIf.Reason, StringComparison.Ordinal);
+		Assert.Equal(OpenStructureKind.ShortCallVertical, whatIf.Proposal!.StructureKind);
+		Assert.Equal(new[] { ("sell", Occ(7550m)), ("buy", Occ(7560m)) }, whatIf.Proposal.Legs.Select(l => (l.Action, l.Symbol)).ToArray());
+	}
+
+	[Fact]
+	public void NoWhatIfUnderTheTrigger_OnAConfirmation_OrForASetupThatIsOff()
+	{
+		Assert.Null(WhatIf(Lean(CascadeRegime.BullTrap, 64)));
+		Assert.Null(WhatIf(Read(CascadeRegime.BullTrap)));
+		Assert.Null(WhatIf(Lean(CascadeRegime.BullCascade, 70)));   // the cascades are off in this config
+	}
+
+	[Fact]
+	public void AWhatIfWithNoBuildableTradeSaysWhy()
+	{
+		var read = Lean(CascadeRegime.BullTrap, 70);
+		var whatIf = WhatIf(read with { Reading = read.Reading with { Terrain = read.Reading.Terrain with { CallWallAtHigh0Dte = null } } });
+		Assert.Null(whatIf!.Proposal);
+		Assert.False(string.IsNullOrEmpty(whatIf.Skip));
+	}
+
+	[Fact]
+	public async Task TheWatchLoopsWhatIfIsNeitherProposedNorRecorded()
+	{
+		using var h = new Harness { Next = Lean(CascadeRegime.BullTrap, 70) };
+		Assert.Empty(await h.Opener().EvaluateAsync(Ctx(), TestContext.Current.CancellationToken));
+		Assert.Empty(h.Ledger.Entries);
+	}
+
 	// ── Config validation ─────────────────────────────────────────────────────────────────────────────────
 
 	private static string? Validate(string setupName, CascadeSetupConfig setup)

@@ -37,6 +37,20 @@ internal static class CascadeTradeSection
 		return CascadePanel.SubPanel(title, new Rows(rows));
 	}
 
+	/// <summary>`analyze cascade`'s subpanel: the held-back trade (or the notice of why there would be none) of <see cref="CascadeOpener.UnconfirmedWhatIf"/>.
+	/// The trade is one contract: the command reads no account, so the opener's sizing caps are not applied.</summary>
+	public static Panel WhatIfPanel(CascadeOpener.WhatIf whatIf)
+	{
+		var trades = new List<Trade>();
+		var notices = new List<string>();
+		CascadeOpener.AddWhatIf(whatIf, trades, notices);
+		var rows = new List<IRenderable>();
+		foreach (var notice in notices) rows.Add(new Markup(notice));
+		foreach (var trade in trades) AddTrade(rows, trade);
+		rows.Add(new Markup("[dim]one contract: analyze cascade reads no account, so the opener's sizing caps are not applied[/]"));
+		return CascadePanel.SubPanel("WHAT IF", new Rows(rows));
+	}
+
 	private static void AddTrade(List<IRenderable> rows, Trade trade)
 	{
 		var p = trade.Proposal;

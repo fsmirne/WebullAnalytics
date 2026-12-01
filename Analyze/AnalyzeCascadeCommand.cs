@@ -3,7 +3,9 @@ using Spectre.Console.Cli;
 using System.ComponentModel;
 using System.Globalization;
 using System.Text.Json;
+using WebullAnalytics.AI;
 using WebullAnalytics.AI.Backtest;
+using WebullAnalytics.AI.Open.Cascade;
 using WebullAnalytics.AI.Replay;
 using WebullAnalytics.AI.Sources;
 using WebullAnalytics.Api;
@@ -46,6 +48,10 @@ internal sealed class AnalyzeCascadeSettings : AnalyzeBaseSettings
 	[DefaultValue(CascadeScreener.DefaultTriggerScore)]
 	[Description("Minimum 0–100 score required (alongside confirmation gates) for a regime to count as confirmed. Default: 65.")]
 	public int TriggerScore { get; set; } = CascadeScreener.DefaultTriggerScore;
+
+	[CommandOption("--strategy <TOKEN>")]
+	[Description("Strategy layer (ai-config.<TICKER>.<STRATEGY>.json) whose opener.cascade block names the what-if trade shown when the leading setup's score clears the trigger but its confirmation gates do not. Default: the ticker's defaultStrategy.")]
+	public string? Strategy { get; set; }
 
 	[CommandOption("--exante")]
 	[Description("On a past --date replay, price front-expiry IVs from the prior trading day's snapshot when minute NBBO is unavailable.")]
@@ -90,7 +96,7 @@ internal sealed class AnalyzeCascadeCommand : AsyncCommand<AnalyzeCascadeSetting
 				AnsiConsole.MarkupLine(error!);
 				return 1;
 			}
-			CascadePanel.Render(ticker, nowEt, Scope(live.ExpiryCount, settings.Dte), live.Reading);
+			CascadePanel.Render(ticker, nowEt, Scope(live.ExpiryCount, settings.Dte), live.Reading, trade: WhatIfPanel(ticker, settings.Strategy, live, nowEt));
 			return 0;
 		}
 
@@ -142,9 +148,23 @@ internal sealed class AnalyzeCascadeCommand : AsyncCommand<AnalyzeCascadeSetting
 			return 1;
 		}
 
-		CascadePanel.Render(ticker, asOfEt, Scope(read.Value.ExpiryCount, settings.Dte), read.Value.Reading);
+		CascadePanel.Render(ticker, asOfEt, Scope(read.Value.ExpiryCount, settings.Dte), read.Value.Reading, trade: WhatIfPanel(ticker, settings.Strategy, new CascadeLiveRead(read.Value.Reading, read.Value.ExpiryCount, spot.Value, quotes), asOfEt));
 		return 0;
 	}
+
+	/// <summary>The trade the strategy's opener.cascade would have opened had the leading setup's gates cleared (<see cref="CascadeOpener.UnconfirmedWhatIf"/>),
+	/// one contract; null when there is none to show or the ticker has no strategy layer (ResolveConfig has said why on stderr).</summary>
+	private static Spectre.Console.Rendering.IRenderable? WhatIfPanel(string ticker, string? strategy, CascadeLiveRead read, DateTime asOfEt)
+	{
+		var lead = read.Reading.LeadingSetup;
+		if (read.Reading.Active || lead.Score < read.Reading.TriggerScore) return null;
+		var config = AIContext.ResolveConfig(new StrategyShim { Ticker = ticker, Strategy = strategy });
+		if (config == null) return null;
+		var whatIf = CascadeOpener.UnconfirmedWhatIf(config, read, asOfEt, asOfEt, hv: null, size: p => p);
+		return whatIf == null ? null : CascadeTradeSection.WhatIfPanel(whatIf);
+	}
+
+	private sealed class StrategyShim : AISingleTickerSubcommandSettings { }
 
 	private static string Scope(int expiryCount, int dte) => $"{expiryCount} expiration(s) ≤{dte}DTE";
 }

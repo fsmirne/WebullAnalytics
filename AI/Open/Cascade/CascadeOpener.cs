@@ -117,6 +117,8 @@ internal sealed class CascadeOpener
 		{
 			// A reading that leans one way may trade that setup, when its block allows leans and the lean is strong enough.
 			if (LeanSetup(reading) is { } lean) TryEntry(lean.Regime, null, lean.Trade, read, ctx, nowEt, trades, notices, leanScore: reading.LeadingSetup.Score);
+			// Otherwise a lead whose score clears the trigger shows the trade it would have opened, had its gates cleared.
+			else if (!_quiet) AddWhatIf(UnconfirmedWhatIf(_config, read, ctx.Now, nowEt, HistoricalVol(ctx), p => Size(p, ctx)), trades, notices);
 			if (NeutralDue(cfg.Neutral, today, ticker, nowEt))
 			{
 				foreach (var (side, trade) in cfg.Neutral.EnabledSides) TryEntry(CascadeRegime.Neutral, side, trade, read, ctx, nowEt, trades, notices);
@@ -213,15 +215,13 @@ internal sealed class CascadeOpener
 		if (entries.Any(e => e.Outcome is CascadeSignalLedger.Placed or CascadeSignalLedger.Skipped)) return;
 		if (first != null && (nowEt.TimeOfDay - TimeSpan.Parse(first.TimeEt)).TotalSeconds > _config.Opener.Cascade.RetrySeconds) return;
 
-		var (skeleton, skip) = BuildTrade(ticker, nowEt.Date, read.Spot, reading.Terrain, read.Quotes, _config.Indicators.StrikeStep, trade, reading.Inputs.Tape);
-		var proposal = skeleton == null ? null : Propose(skeleton, read, ctx);
-		if (skeleton != null && proposal == null) skip = "the scorer could not price the legs";
+		var (priced, skip) = PriceTrade(_config, trade, read, ctx.Now, nowEt, HistoricalVol(ctx));
+		var proposal = priced == null ? null : Size(priced, ctx);
 
 		// Held back by an entry condition: shown as a what-if only — nothing proposed, nothing recorded.
 		if (gated != null)
 		{
-			if (proposal == null) notices.Add($"[yellow]{Markup.Escape(label)}: held back[/] — {Markup.Escape(gated)}. What if: no trade — {Markup.Escape(skip!)}.");
-			else trades.Add(new CascadeTradeSection.Trade(proposal with { Spot = read.Spot }, $"{label} {score}/100", HeldBack: gated));
+			AddWhatIf(new WhatIf(label, $"{label} {score}/100", gated, proposal == null ? null : proposal with { Spot = read.Spot }, skip), trades, notices);
 			return;
 		}
 
@@ -268,14 +268,53 @@ internal sealed class CascadeOpener
 		if (_pending.Remove(proposal.Fingerprint, out var entry)) _ledger.Append(entry);
 	}
 
-	/// <summary>Prices the skeleton on the reading's chain (the scorer's liquidity and veto gates off: the signal picked the trade)
-	/// and sizes it by the opener's cash and risk caps. Null when the scorer cannot price a leg.</summary>
-	private OpenProposal? Propose(CandidateSkeleton skeleton, CascadeLiveRead read, EvaluationContext ctx)
+	/// <summary>A trade shown but never proposed or recorded: <paramref name="Proposal"/> as it would have gone out, or <paramref name="Skip"/>, why
+	/// there would have been none. <paramref name="Label"/> heads a no-trade notice, <paramref name="TradeLabel"/> the trade; <paramref name="Reason"/>
+	/// is what held it back.</summary>
+	internal sealed record WhatIf(string Label, string TradeLabel, string Reason, OpenProposal? Proposal, string? Skip);
+
+	/// <summary>The trade a neutral reading's leading setup would have opened had its confirmation gates cleared: shown when the lead's score
+	/// clears the trigger, the session is open and the setup's block is enabled; null otherwise. <paramref name="size"/> sizes the priced
+	/// one-lot proposal (the opener's caps live; identity where there is no account). An entry condition the reading also fails is named
+	/// alongside the gates.</summary>
+	internal static WhatIf? UnconfirmedWhatIf(AIConfig config, CascadeLiveRead read, DateTime now, DateTime nowEt, decimal? hv, Func<OpenProposal, OpenProposal> size)
 	{
-		var hv = ctx.HistoricalVolByTicker != null && ctx.HistoricalVolByTicker.TryGetValue(skeleton.Ticker, out var h) && h > 0m ? h : (decimal?)null;
-		var scored = CandidateScorer.Score(skeleton, read.Spot, ctx.Now, read.Quotes, 0m, _config.Opener, hv, applyLiquidityGate: false);
-		return scored == null ? null : OpenCandidateEvaluator.ApplyCashSizing(scored, OpenCandidateEvaluator.FreeCash(_config, ctx), ctx.AccountValue, _config.Opener, 0m);
+		var reading = read.Reading;
+		var lead = reading.LeadingSetup;
+		if (reading.PrimaryRegime != CascadeRegime.Neutral || reading.Terrain.SessionClosed || lead.Regime == CascadeRegime.Neutral || lead.Score < reading.TriggerScore) return null;
+		if (config.Opener.Cascade.For(lead.Regime) is not { Enabled: true } trade) return null;
+		var reason = $"unconfirmed — {lead.Score}/100 clears the trigger ({reading.TriggerScore}) but not the confirmation gates";
+		if (trade.EntryConditionFailure(reading, lead.Score) is { } failure) reason += $"; {failure}";
+		var (priced, skip) = PriceTrade(config, trade, read, now, nowEt, hv);
+		var label = CascadeReading.RegimeLabel(lead.Regime);
+		return new WhatIf(label, $"{label} {lead.Score}/100", reason, priced == null ? null : size(priced) with { Spot = read.Spot }, skip);
 	}
+
+	/// <summary>Adds <paramref name="whatIf"/> to the trade section: its trade, held back, or a notice of why it would have had none.</summary>
+	internal static void AddWhatIf(WhatIf? whatIf, List<CascadeTradeSection.Trade> trades, List<string> notices)
+	{
+		if (whatIf == null) return;
+		if (whatIf.Proposal == null) notices.Add($"[yellow]{Markup.Escape(whatIf.Label)}: held back[/] — {Markup.Escape(whatIf.Reason)}. What if: no trade — {Markup.Escape(whatIf.Skip!)}.");
+		else trades.Add(new CascadeTradeSection.Trade(whatIf.Proposal, whatIf.TradeLabel, HeldBack: whatIf.Reason));
+	}
+
+	/// <summary>Builds the trade <paramref name="trade"/> names on the reading's chain and prices it, one contract (the scorer's liquidity and veto
+	/// gates off: the signal picked the trade). The reason instead when it cannot be built or the scorer cannot price a leg.</summary>
+	internal static (OpenProposal? Proposal, string? Skip) PriceTrade(AIConfig config, CascadeSetupConfig trade, CascadeLiveRead read, DateTime now, DateTime nowEt, decimal? hv)
+	{
+		var reading = read.Reading;
+		var (skeleton, skip) = BuildTrade(config.Ticker, nowEt.Date, read.Spot, reading.Terrain, read.Quotes, config.Indicators.StrikeStep, trade, reading.Inputs.Tape);
+		if (skeleton == null) return (null, skip);
+		var scored = CandidateScorer.Score(skeleton, read.Spot, now, read.Quotes, 0m, config.Opener, hv, applyLiquidityGate: false);
+		return scored == null ? (null, "the scorer could not price the legs") : (scored, null);
+	}
+
+	/// <summary>Sizes a priced proposal by the opener's cash and risk caps.</summary>
+	private OpenProposal Size(OpenProposal priced, EvaluationContext ctx) =>
+		OpenCandidateEvaluator.ApplyCashSizing(priced, OpenCandidateEvaluator.FreeCash(_config, ctx), ctx.AccountValue, _config.Opener, 0m);
+
+	private decimal? HistoricalVol(EvaluationContext ctx) =>
+		ctx.HistoricalVolByTicker != null && ctx.HistoricalVolByTicker.TryGetValue(_config.Ticker, out var h) && h > 0m ? h : null;
 
 	/// <summary>The trade <paramref name="cfg"/> names, from the options expiring today: the first leg at the anchor strike (bought, or
 	/// sold for a credit vertical) and, for a vertical, the opposite leg <see cref="CascadeSetupConfig.WidthSteps"/> strike steps further
