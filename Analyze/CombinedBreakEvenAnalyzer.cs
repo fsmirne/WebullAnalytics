@@ -402,21 +402,18 @@ public static class CombinedBreakEvenAnalyzer
 		if (quote.Bid.HasValue) parts.Add($"Bid ${Formatters.FormatPrice(quote.Bid.Value, Asset.Option)}");
 		if (quote.Ask.HasValue) parts.Add($"Ask ${Formatters.FormatPrice(quote.Ask.Value, Asset.Option)}");
 
-		// IV the grid actually prices on: a user --iv override wins, else a calibrated (mid-implied) IV,
-		// else Webull's reported IV. Mirror the per-position view: show the broker IV struck through next to
-		// the value in force, tagging the calibrated case as an automatic override.
+		// IV the grid actually prices on, with the broker IV struck through when something else is in force (see BreakEvenAnalyzer.IvInForce).
 		var brokerIv = quote.ImpliedVolatility;
-		var manualIv = opts.IvOverrides != null && opts.IvOverrides.TryGetValue(symbol, out var mov) ? mov : (decimal?)null;
-		var calibratedIv = manualIv == null && opts.CalibratedIv != null && opts.CalibratedIv.TryGetValue(symbol, out var cov) ? cov : (decimal?)null;
-		var overrideIv = manualIv ?? calibratedIv;
-		var calTag = calibratedIv.HasValue ? " cal" : "";
+		var (effectiveIv, ivTag) = BreakEvenAnalyzer.IvInForce(symbol, quote, opts);
 		static string Pct(decimal iv) => $"{(iv * 100m).ToString("N1", CultureInfo.InvariantCulture)}%";
-		if (brokerIv.HasValue && overrideIv.HasValue)
-			parts.Add($"IV ~{Pct(brokerIv.Value)}~ {Pct(overrideIv.Value)}{calTag}");
-		else if (overrideIv.HasValue)
-			parts.Add($"IV {Pct(overrideIv.Value)}{calTag}");
-		else if (brokerIv.HasValue)
+		if (brokerIv.HasValue && effectiveIv == brokerIv && ivTag.Length == 0)
 			parts.Add($"IV {Pct(brokerIv.Value)}");
+		else if (brokerIv.HasValue && effectiveIv.HasValue)
+			parts.Add($"IV ~{Pct(brokerIv.Value)}~ {Pct(effectiveIv.Value)}{ivTag}");
+		else if (brokerIv.HasValue)
+			parts.Add($"IV ~{Pct(brokerIv.Value)}~ intrinsic");
+		else if (effectiveIv.HasValue)
+			parts.Add($"IV {Pct(effectiveIv.Value)}{ivTag}");
 		if (quote.HistoricalVolatility.HasValue)
 			parts.Add($"HV {Pct(quote.HistoricalVolatility.Value)}");
 		return parts.Count == 0 ? null : string.Join(" | ", parts);

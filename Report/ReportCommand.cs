@@ -567,7 +567,8 @@ class ReportCommand : AsyncCommand<ReportSettings>
 	/// dividend-adjusted spot at today's open (matching <see cref="OptionMath.LegContractValueWithBs"/>), so
 	/// the dividend is not double-counted. Legs already pinned by a user --iv override are skipped (the
 	/// override wins regardless), as are legs whose mid cannot be inverted (no two-sided quote, mid ≤
-	/// intrinsic, expired, or non-convergent) — those fall through to the broker IV unchanged.
+	/// intrinsic, expired, or non-convergent) — those fall through to the broker IV unchanged, except an
+	/// ask-only book, which calibrates to its HV capped at the ask-implied IV (<see cref="OptionMath.TryAskBoundedIv"/>).
 	/// </summary>
 	private static IReadOnlyDictionary<string, decimal>? BuildCalibratedIv(IReadOnlyDictionary<string, OptionContractQuote> quotes, IReadOnlyDictionary<string, decimal> underlyingPrices, IReadOnlyDictionary<string, IReadOnlyList<DividendEvent>>? dividends)
 	{
@@ -591,7 +592,7 @@ class ReportCommand : AsyncCommand<ReportSettings>
 			var expirationTime = parsed.ExpiryDate.Date + OptionMath.MarketClose;
 			var adjustedSpot = OptionMath.DividendAdjustedSpot(spot, divs, asOf, expirationTime, OptionMath.RiskFreeRate);
 
-			var iv = OptionMath.TryMarketImpliedIv(symbol, parsed, adjustedSpot, asOf, quotes);
+			var iv = OptionMath.TryMarketImpliedIv(symbol, parsed, adjustedSpot, asOf, quotes) ?? OptionMath.TryAskBoundedIv(symbol, parsed, adjustedSpot, asOf, quotes);
 			if (iv.HasValue) result[symbol] = iv.Value;
 		}
 		return result.Count > 0 ? result : null;

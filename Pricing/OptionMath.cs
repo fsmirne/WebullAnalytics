@@ -485,6 +485,23 @@ internal static class OptionMath
 		return null;
 	}
 
+	/// <summary>IV for a leg whose book is ask-only (ask &gt; 0, bid missing or zero), where <see cref="TryMarketImpliedIv"/> has no mid to
+	/// invert. The ask is still a tradeable price, so the leg is worth at most the ask: the IV is the quote's HV capped at the ask-implied IV
+	/// (the ask-implied IV alone without an HV). Without the cap a one-sided book at the open priced on HV alone: on 2026-12-01 09:31 the
+	/// SPY 757C 12-08 (no bid, ask 0.60) priced at HV 32.1% to $5.90, ten times its ask, and marked a 751/757 diagonal at -112% of its debit.
+	/// Returns null when the book has a positive bid (a two-sided book is <see cref="TryMarketImpliedIv"/>'s), no ask, an ask at or below
+	/// intrinsic, or the leg has expired.</summary>
+	internal static decimal? TryAskBoundedIv(string symbol, OptionParsed parsed, decimal spot, DateTime asOf, IReadOnlyDictionary<string, OptionContractQuote> quotes)
+	{
+		if (!quotes.TryGetValue(symbol, out var q)) return null;
+		if (q.Bid is > 0m || q.Ask is not > 0m) return null;
+		if (q.Ask.Value <= Intrinsic(spot, parsed.Strike, parsed.CallPut)) return null;
+		var t = MarketClock.Between(parsed.Root, asOf, parsed.ExpiryDate.Date + MarketClose);
+		if (t.IsExpired) return null;
+		var askIv = ImpliedVol(spot, parsed.Strike, t, RiskFreeRate, q.Ask.Value, parsed.CallPut);
+		return q.HistoricalVolatility is > 0m ? Math.Min(q.HistoricalVolatility.Value, askIv) : askIv;
+	}
+
 	/// <summary>Dividend schedule for a leg's underlying root, or null when none is known (no adjustment).</summary>
 	internal static IReadOnlyList<DividendEvent>? GetLegDividends(string root, AnalysisOptions opts) =>
 		opts.Dividends != null && opts.Dividends.TryGetValue(root, out var divs) ? divs : null;

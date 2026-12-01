@@ -448,35 +448,42 @@ public static class BreakEvenAnalyzer
 		if (quote.OpenInterest.HasValue) parts.Add($"OI {quote.OpenInterest.Value.ToString("N0", CultureInfo.InvariantCulture)}");
 
 		var brokerIv = quote.ImpliedVolatility;
-		// IV the grid actually prices on: a user --iv override wins, else a calibrated (mid-implied) IV,
-		// else Webull's reported IV. Show the broker IV struck through next to the value in force, matching
-		// how --iv is surfaced; tag the calibrated case so it reads as an automatic, not manual, override.
-		var manualIv = opts.IvOverrides != null && opts.IvOverrides.TryGetValue(symbol, out var mov) ? mov : (decimal?)null;
-		var calibratedIv = manualIv == null && opts.CalibratedIv != null && opts.CalibratedIv.TryGetValue(symbol, out var cov) ? cov : (decimal?)null;
-		var overrideIv = manualIv ?? calibratedIv;
-		var calTag = calibratedIv.HasValue ? " cal" : "";
+		var (effectiveIv, ivTag) = IvInForce(symbol, quote, opts);
 
 		var volParts = new List<string>();
 		string? ivColor = null;
-		var effectiveIv = overrideIv ?? brokerIv;
 		if (effectiveIv.HasValue && quote.HistoricalVolatility.HasValue && quote.HistoricalVolatility.Value != 0)
 		{
 			var vrp = effectiveIv.Value / quote.HistoricalVolatility.Value;
 			if (vrp < 0.90m) ivColor = "cheap";
 			else if (vrp > 1.10m) ivColor = "rich";
 		}
-		if (brokerIv.HasValue && overrideIv.HasValue)
-			volParts.Add($"~{FormatIvPct(brokerIv.Value)}~ {FormatIvVal(overrideIv.Value, ivColor)}{calTag}");
+		var brokerInForce = brokerIv.HasValue && effectiveIv == brokerIv && ivTag.Length == 0;
+		if (brokerInForce)
+			volParts.Add(FormatIvVal(brokerIv!.Value, ivColor));
+		else if (brokerIv.HasValue && effectiveIv.HasValue)
+			volParts.Add($"~{FormatIvPct(brokerIv.Value)}~ {FormatIvVal(effectiveIv.Value, ivColor)}{ivTag}");
 		else if (brokerIv.HasValue)
-			volParts.Add(FormatIvVal(brokerIv.Value, ivColor));
-		else if (overrideIv.HasValue)
-			volParts.Add($"{FormatIvVal(overrideIv.Value, ivColor)}{calTag}");
+			volParts.Add($"~{FormatIvPct(brokerIv.Value)}~ intrinsic");
+		else if (effectiveIv.HasValue)
+			volParts.Add($"{FormatIvVal(effectiveIv.Value, ivColor)}{ivTag}");
 		if (quote.HistoricalVolatility.HasValue)
 			volParts.Add($"HV {FormatIvPct(quote.HistoricalVolatility.Value)}");
 		if (volParts.Count > 0)
 			parts.Add($"IV {string.Join(" | ", volParts)}");
 
 		return parts.Count == 0 ? null : string.Join(" | ", parts);
+	}
+
+	/// <summary>The IV a leg is actually priced on (<see cref="OptionMath.GetLegIv"/>) and a tag naming its source: "" for a user --iv
+	/// override or a trusted vendor IV, " cal" for a calibrated IV, " hv" for the HV fallback an untrusted (one-sided) vendor IV gives way
+	/// to. Null when the leg prices at intrinsic. Shared by the per-position and combined panels so the label always names the IV in force.</summary>
+	internal static (decimal? Iv, string Tag) IvInForce(string symbol, OptionContractQuote quote, AnalysisOptions opts)
+	{
+		var iv = OptionMath.GetLegIv(Side.Buy, symbol, opts);
+		if (opts.IvOverrides != null && opts.IvOverrides.ContainsKey(symbol)) return (iv, "");
+		if (opts.CalibratedIv != null && opts.CalibratedIv.ContainsKey(symbol)) return (iv, " cal");
+		return (iv, iv.HasValue && OptionMath.TrustedVendorIv(quote) == null ? " hv" : "");
 	}
 
 	private static string FormatIvPct(decimal iv) => $"{(iv * 100m).ToString("N1", CultureInfo.InvariantCulture)}%";
