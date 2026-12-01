@@ -117,6 +117,7 @@ internal sealed class OpenProposalSink
 			mode = mode,
 			rank = rank,
 			informational = p.Informational,
+			eventVeto = p.EventVetoReason,
 			ticker = p.Ticker,
 			strategy = strategy,
 			structure = p.StructureKind.ToString(),
@@ -208,7 +209,11 @@ internal sealed class OpenProposalSink
 		// Informational proposals are the best candidate of an enabled structure that didn't clear the
 		// top-N / MinScoreToOpen bar — surfaced for visibility, never auto-executed. Flag them so they
 		// don't read as actionable ranked picks.
-		var informational = p.Informational ? " [grey]ⓘ informational — not auto-executed (below threshold or outside the entry window)[/]" : "";
+		// An event-vetoed proposal (`--all` only) names the veto. It is display-only because of the catalyst, not its score,
+		// unless `--submit-override` made it placeable (then it carries a rank like any other pick).
+		var informational = p.EventVetoReason != null
+			? $" [yellow]⚠ {Markup.Escape(p.EventVetoReason)}[/]{(p.Informational ? " [grey]ⓘ not auto-executed (event veto; --submit-override places it)[/]" : "")}"
+			: p.Informational ? " [grey]ⓘ informational — not auto-executed (below threshold or outside the entry window)[/]" : "";
 		var rankPrefix = p.Informational ? "[grey]·[/] " : (rank is int n ? $"[grey]#{n}[/] " : "");
 		var header = $"{rankPrefix}[bold {color}]{p.StructureKind}[/] [grey]{p.Ticker}[/] x{p.Qty}{blocked}{negativeEv}{informational}";
 		var panel = new Panel(new Rows(rows))

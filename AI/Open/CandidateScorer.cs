@@ -1169,13 +1169,13 @@ internal static class CandidateScorer
 	/// running at a hypothetical spot (e.g., <c>--spot</c> override) should pass false,
 	/// because the market mid was set at a different spot and back-solving against it produces a
 	/// nonsensical IV that collapses calendar/diagonal residual time value.</summary>
-	public static OpenProposal? Score(CandidateSkeleton skel, decimal spot, DateTime asOf, IReadOnlyDictionary<string, OptionContractQuote> quotes, decimal bias, OpenerConfig cfg, decimal? historicalVolAnnual = null, string pricingMode = SuggestionPricing.Mid, bool applyLiquidityGate = true, bool useMarketImpliedIv = true, decimal? sentimentScore = null, TickerEvents? events = null, IReadOnlySet<string>? snapshotTradeable = null, DateTime? ivSolveAsOf = null, DateTime? vetoNow = null, RealizedVolModel? realizedVol = null) => skel.StructureKind switch
+	public static OpenProposal? Score(CandidateSkeleton skel, decimal spot, DateTime asOf, IReadOnlyDictionary<string, OptionContractQuote> quotes, decimal bias, OpenerConfig cfg, decimal? historicalVolAnnual = null, string pricingMode = SuggestionPricing.Mid, bool applyLiquidityGate = true, bool useMarketImpliedIv = true, decimal? sentimentScore = null, TickerEvents? events = null, IReadOnlySet<string>? snapshotTradeable = null, DateTime? ivSolveAsOf = null, RealizedVolModel? realizedVol = null) => skel.StructureKind switch
 	{
 		OpenStructureKind.LongCall or OpenStructureKind.LongPut => ScoreLongCallPut(skel, spot, asOf, quotes, bias, cfg, historicalVolAnnual, pricingMode, applyLiquidityGate, useMarketImpliedIv, sentimentScore, events, snapshotTradeable, ivSolveAsOf, realizedVol: realizedVol),
-		OpenStructureKind.ShortPutVertical or OpenStructureKind.ShortCallVertical => ScoreShortVertical(skel, spot, asOf, quotes, bias, cfg, historicalVolAnnual, pricingMode, applyLiquidityGate, useMarketImpliedIv, sentimentScore, events, snapshotTradeable, ivSolveAsOf, vetoNow: vetoNow, realizedVol: realizedVol),
+		OpenStructureKind.ShortPutVertical or OpenStructureKind.ShortCallVertical => ScoreShortVertical(skel, spot, asOf, quotes, bias, cfg, historicalVolAnnual, pricingMode, applyLiquidityGate, useMarketImpliedIv, sentimentScore, events, snapshotTradeable, ivSolveAsOf, realizedVol: realizedVol),
 		OpenStructureKind.LongCallVertical or OpenStructureKind.LongPutVertical => ScoreLongVertical(skel, spot, asOf, quotes, bias, cfg, historicalVolAnnual, pricingMode, applyLiquidityGate, useMarketImpliedIv, sentimentScore, events, snapshotTradeable, ivSolveAsOf, realizedVol: realizedVol),
-		OpenStructureKind.LongCalendar or OpenStructureKind.LongDiagonal => ScoreCalendarOrDiagonal(skel, spot, asOf, quotes, bias, cfg, historicalVolAnnual, pricingMode, applyLiquidityGate, useMarketImpliedIv, sentimentScore, events, snapshotTradeable, ivSolveAsOf, vetoNow, realizedVol),
-		OpenStructureKind.DoubleCalendar or OpenStructureKind.DoubleDiagonal or OpenStructureKind.IronButterfly or OpenStructureKind.IronCondor or OpenStructureKind.DiagonalVertical or OpenStructureKind.CalendarVertical or OpenStructureKind.Condor => ScoreMultiLeg(skel, spot, asOf, quotes, bias, cfg, historicalVolAnnual, pricingMode, applyLiquidityGate, useMarketImpliedIv, sentimentScore, events, snapshotTradeable, ivSolveAsOf, vetoNow, realizedVol),
+		OpenStructureKind.LongCalendar or OpenStructureKind.LongDiagonal => ScoreCalendarOrDiagonal(skel, spot, asOf, quotes, bias, cfg, historicalVolAnnual, pricingMode, applyLiquidityGate, useMarketImpliedIv, sentimentScore, events, snapshotTradeable, ivSolveAsOf, realizedVol),
+		OpenStructureKind.DoubleCalendar or OpenStructureKind.DoubleDiagonal or OpenStructureKind.IronButterfly or OpenStructureKind.IronCondor or OpenStructureKind.DiagonalVertical or OpenStructureKind.CalendarVertical or OpenStructureKind.Condor => ScoreMultiLeg(skel, spot, asOf, quotes, bias, cfg, historicalVolAnnual, pricingMode, applyLiquidityGate, useMarketImpliedIv, sentimentScore, events, snapshotTradeable, ivSolveAsOf, realizedVol),
 		_ => null
 	};
 
@@ -1464,9 +1464,8 @@ internal static class CandidateScorer
 		return (decimal)(dir == Direction.Above ? N_d2 : 1.0 - N_d2);
 	}
 
-	public static OpenProposal? ScoreShortVertical(CandidateSkeleton skel, decimal spot, DateTime asOf, IReadOnlyDictionary<string, OptionContractQuote> quotes, decimal bias, OpenerConfig cfg, decimal? historicalVolAnnual = null, string pricingMode = SuggestionPricing.Mid, bool applyLiquidityGate = true, bool useMarketImpliedIv = true, decimal? sentimentScore = null, TickerEvents? events = null, IReadOnlySet<string>? snapshotTradeable = null, DateTime? ivSolveAsOf = null, DateTime? vetoNow = null, RealizedVolModel? realizedVol = null)
+	public static OpenProposal? ScoreShortVertical(CandidateSkeleton skel, decimal spot, DateTime asOf, IReadOnlyDictionary<string, OptionContractQuote> quotes, decimal bias, OpenerConfig cfg, decimal? historicalVolAnnual = null, string pricingMode = SuggestionPricing.Mid, bool applyLiquidityGate = true, bool useMarketImpliedIv = true, decimal? sentimentScore = null, TickerEvents? events = null, IReadOnlySet<string>? snapshotTradeable = null, DateTime? ivSolveAsOf = null, RealizedVolModel? realizedVol = null)
 	{
-		if (applyLiquidityGate && EventVeto.ShouldVeto(skel, asOf, events, cfg.Indicators.Events, out _, vetoNow)) return null;
 		var shortLeg = skel.Legs.First(l => l.Action == "sell");
 		var longLeg = skel.Legs.First(l => l.Action == "buy");
 		var shortParsed = ParsingHelpers.ParseOptionSymbol(shortLeg.Symbol);
@@ -1622,8 +1621,6 @@ internal static class CandidateScorer
 	/// applying ComputeProbabilityFactor would unfairly demote them against credit spreads.</summary>
 	public static OpenProposal? ScoreLongVertical(CandidateSkeleton skel, decimal spot, DateTime asOf, IReadOnlyDictionary<string, OptionContractQuote> quotes, decimal bias, OpenerConfig cfg, decimal? historicalVolAnnual = null, string pricingMode = SuggestionPricing.Mid, bool applyLiquidityGate = true, bool useMarketImpliedIv = true, decimal? sentimentScore = null, TickerEvents? events = null, IReadOnlySet<string>? snapshotTradeable = null, DateTime? ivSolveAsOf = null, RealizedVolModel? realizedVol = null)
 	{
-		// Long-only structures aren't event-vetoed (no short leg to take assignment risk on).
-		_ = events;
 		var shortLeg = skel.Legs.First(l => l.Action == "sell");
 		var longLeg = skel.Legs.First(l => l.Action == "buy");
 		var shortParsed = ParsingHelpers.ParseOptionSymbol(shortLeg.Symbol);
@@ -1783,7 +1780,6 @@ internal static class CandidateScorer
 		MissingLongQuote,
 		NotCreditAtBidAsk,
 		NonPositiveCapitalAtRisk,
-		EventVetoed,
 		LiquidityGated,
 	}
 
@@ -1791,9 +1787,7 @@ internal static class CandidateScorer
 		CandidateSkeleton skel,
 		IReadOnlyDictionary<string, OptionContractQuote> quotes,
 		out string detail,
-		DateTime asOf = default,
 		OpenerConfig? cfg = null,
-		TickerEvents? events = null,
 		decimal spot = 0m)
 	{
 		var shortLeg = skel.Legs.First(l => l.Action == "sell");
@@ -1807,15 +1801,9 @@ internal static class CandidateScorer
 			return ShortVerticalRejectReason.ParseFailed;
 		}
 
-		// Mirror ScoreShortVertical's null-return order: event veto first, then quote checks, then
-		// liquidity gate, then credit/risk checks. Without this order Unknown swallows legitimate
-		// reasons that fire before the credit math runs.
-		if (cfg != null && EventVeto.ShouldVeto(skel, asOf, events, cfg.Indicators.Events, out var vetoReason))
-		{
-			detail = vetoReason ?? "event_vetoed";
-			return ShortVerticalRejectReason.EventVetoed;
-		}
-
+		// Mirror ScoreShortVertical's null-return order: quote checks, then liquidity gate, then credit/risk
+		// checks. Without this order Unknown swallows legitimate reasons that fire before the credit math runs.
+		// The event veto is applied before scoring (OpenCandidateEvaluator), so a vetoed skeleton never gets here.
 		var shortQ = TryLiveBidAsk(shortLeg.Symbol, quotes);
 		if (shortQ == null)
 		{
@@ -2202,9 +2190,8 @@ internal static class CandidateScorer
 		return (maxProfit, maxLoss);
 	}
 
-	public static OpenProposal? ScoreMultiLeg(CandidateSkeleton skel, decimal spot, DateTime asOf, IReadOnlyDictionary<string, OptionContractQuote> quotes, decimal bias, OpenerConfig cfg, decimal? historicalVolAnnual = null, string pricingMode = SuggestionPricing.Mid, bool applyLiquidityGate = true, bool useMarketImpliedIv = true, decimal? sentimentScore = null, TickerEvents? events = null, IReadOnlySet<string>? snapshotTradeable = null, DateTime? ivSolveAsOf = null, DateTime? vetoNow = null, RealizedVolModel? realizedVol = null)
+	public static OpenProposal? ScoreMultiLeg(CandidateSkeleton skel, decimal spot, DateTime asOf, IReadOnlyDictionary<string, OptionContractQuote> quotes, decimal bias, OpenerConfig cfg, decimal? historicalVolAnnual = null, string pricingMode = SuggestionPricing.Mid, bool applyLiquidityGate = true, bool useMarketImpliedIv = true, decimal? sentimentScore = null, TickerEvents? events = null, IReadOnlySet<string>? snapshotTradeable = null, DateTime? ivSolveAsOf = null, RealizedVolModel? realizedVol = null)
 	{
-		if (applyLiquidityGate && EventVeto.ShouldVeto(skel, asOf, events, cfg.Indicators.Events, out _, vetoNow)) return null;
 		var defs = new List<MultiLegDefinition>(skel.Legs.Count);
 		var usedFallback = false;
 		// Net entry accumulates from the RESOLVED leg prices (live book, or Black-Scholes when the book
@@ -2372,9 +2359,8 @@ internal static class CandidateScorer
 			ExpectedMoveUpper: expectedMoveBoundsMl?.Upper);
 	}
 
-	public static OpenProposal? ScoreCalendarOrDiagonal(CandidateSkeleton skel, decimal spot, DateTime asOf, IReadOnlyDictionary<string, OptionContractQuote> quotes, decimal bias, OpenerConfig cfg, decimal? historicalVolAnnual = null, string pricingMode = SuggestionPricing.Mid, bool applyLiquidityGate = true, bool useMarketImpliedIv = true, decimal? sentimentScore = null, TickerEvents? events = null, IReadOnlySet<string>? snapshotTradeable = null, DateTime? ivSolveAsOf = null, DateTime? vetoNow = null, RealizedVolModel? realizedVol = null)
+	public static OpenProposal? ScoreCalendarOrDiagonal(CandidateSkeleton skel, decimal spot, DateTime asOf, IReadOnlyDictionary<string, OptionContractQuote> quotes, decimal bias, OpenerConfig cfg, decimal? historicalVolAnnual = null, string pricingMode = SuggestionPricing.Mid, bool applyLiquidityGate = true, bool useMarketImpliedIv = true, decimal? sentimentScore = null, TickerEvents? events = null, IReadOnlySet<string>? snapshotTradeable = null, DateTime? ivSolveAsOf = null, RealizedVolModel? realizedVol = null)
 	{
-		if (applyLiquidityGate && EventVeto.ShouldVeto(skel, asOf, events, cfg.Indicators.Events, out _, vetoNow)) return null;
 		var shortLeg = skel.Legs.First(l => l.Action == "sell");
 		var longLeg = skel.Legs.First(l => l.Action == "buy");
 		var shortParsed = ParsingHelpers.ParseOptionSymbol(shortLeg.Symbol);
@@ -2660,7 +2646,7 @@ internal static class CandidateScorer
 
 	public static OpenProposal? ScoreLongCallPut(CandidateSkeleton skel, decimal spot, DateTime asOf, IReadOnlyDictionary<string, OptionContractQuote> quotes, decimal bias, OpenerConfig cfg, decimal? historicalVolAnnual = null, string pricingMode = SuggestionPricing.Mid, bool applyLiquidityGate = true, bool useMarketImpliedIv = true, decimal? sentimentScore = null, TickerEvents? events = null, IReadOnlySet<string>? snapshotTradeable = null, DateTime? ivSolveAsOf = null, RealizedVolModel? realizedVol = null)
 	{
-		// Long-only structures are never vetoed by events (EventVeto.HasShortLeg returns false); events
+		// Long-only structures are never vetoed by events (EventVeto.IsVetoable returns false); events
 		// still feed the dividend schedule for the leg's IV back-solve, and the diagnostic builder
 		// surfaces the catalyst on these proposals via EarningsProximityRule.
 		var leg = skel.Legs[0];

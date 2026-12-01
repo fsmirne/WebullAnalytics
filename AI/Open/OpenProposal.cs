@@ -144,6 +144,10 @@ internal sealed record OpenProposal(
 	// filters these out). Used to surface DoubleCalendar/DoubleDiagonal, which are genuinely less
 	// capital-efficient than single calendars/diagonals and so rank below them.
 	bool Informational = false,
+	// Set when the event veto (EventVeto.ShouldVeto: earnings through the short, ex-div through a short call) would
+	// have dropped this candidate. Only `wa ai scan --all` scores vetoed candidates; they rank after the rest with this
+	// reason in the panel header, and are Informational (never auto-executed) unless `--submit-override` is also given.
+	string? EventVetoReason = null,
 	// Underlying spot at the minute this proposal was scored — carried onto the backtest fill ledger so
 	// strikes can be compared against spot at entry. 0 when unset (non-backtest callers don't populate it).
 	decimal Spot = 0m

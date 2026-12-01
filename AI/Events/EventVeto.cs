@@ -1,13 +1,13 @@
 namespace WebullAnalytics.AI.Events;
 
 /// <summary>Hard-veto rules for scheduled catalysts. Pure functions over (skeleton, asOf, events,
-/// config). The opener calls <see cref="ShouldVeto"/> right before the liquidity gate; a true return
-/// short-circuits scoring and the candidate is dropped without surfacing a proposal. The exact reason
-/// is returned via <paramref name="reason"/> for debug logging.
+/// config). The opener (OpenCandidateEvaluator) calls <see cref="ShouldVeto"/> before scoring; a true return
+/// drops the candidate, except under `wa ai scan --all`, which scores it anyway and shows it display-only with
+/// the reason. The exact reason is returned via <paramref name="reason"/>.
 ///
-/// Design: vetoes only fire on structures whose short legs are exposed to the event. Long-only
-/// structures (LongCall/LongPut) and any structure with no short legs are never vetoed — they can
-/// benefit from earnings vol expansion or gap moves, and the trader may explicitly want the catalyst.
+/// Design: vetoes only fire on structures that sell premium exposed to the event. Long-premium structures
+/// (LongCall/LongPut and the debit verticals) are never vetoed — they can benefit from earnings vol expansion
+/// or gap moves, and the trader may explicitly want the catalyst.
 /// Diagnostic surfacing of the event for non-vetoed trades lives in
 /// <see cref="WebullAnalytics.AI.RiskDiagnostics.Rules.EarningsProximityRule"/>.</summary>
 internal static class EventVeto
@@ -20,10 +20,10 @@ internal static class EventVeto
 	public static bool ShouldVeto(CandidateSkeleton skel, DateTime asOf, TickerEvents? events, OpenerEventsConfig cfg, out string? reason, DateTime? vetoNow = null)
 	{
 		reason = null;
-		if (!cfg.Enabled || events == null) return false;
+		if (!cfg.Enabled || events == null || !IsVetoable(skel.StructureKind)) return false;
 		var vetoDate = (vetoNow ?? asOf).Date;
 
-		if (HasShortLeg(skel.StructureKind) && EarningsWithin(events, vetoDate, skel.TargetExpiry, cfg.EarningsBlackoutDaysAfter) is DateTime earnings)
+		if (EarningsWithin(events, vetoDate, skel.TargetExpiry, cfg.EarningsBlackoutDaysAfter) is DateTime earnings)
 		{
 			reason = $"earnings on {earnings:yyyy-MM-dd} ≤ target expiry {skel.TargetExpiry:yyyy-MM-dd}+{cfg.EarningsBlackoutDaysAfter}d";
 			return true;
@@ -60,11 +60,12 @@ internal static class EventVeto
 		return earnings >= vetoDate.Date && earnings <= shortExpiry.Date.AddDays(Math.Max(0, blackoutDaysAfter)) ? earnings : null;
 	}
 
-	/// <summary>True when the structure type contains at least one short leg whose payoff is exposed
-	/// to a same-day gap on the catalyst. Long-only structures return false.</summary>
-	internal static bool HasShortLeg(OpenStructureKind kind) => kind switch
+	/// <summary>True when the structure sells premium exposed to a catalyst gap or early assignment. Long-premium
+	/// structures return false: LongCall/LongPut have no short leg, and a debit vertical's short leg is the cap on a
+	/// long-premium bet (ScoreLongVertical never applied the veto).</summary>
+	internal static bool IsVetoable(OpenStructureKind kind) => kind switch
 	{
-		OpenStructureKind.LongCall or OpenStructureKind.LongPut => false,
+		OpenStructureKind.LongCall or OpenStructureKind.LongPut or OpenStructureKind.LongCallVertical or OpenStructureKind.LongPutVertical => false,
 		_ => true,
 	};
 }

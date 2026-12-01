@@ -26,6 +26,7 @@ internal sealed class OpenCandidateEvaluator
 	private readonly bool _backtestMode;
 	private readonly bool _enableChainSnapshot;
 	private readonly bool _showAllScores;
+	private readonly bool _placeEventVetoed;
 	private readonly IReadOnlyDictionary<string, IReadOnlyList<DividendEvent>>? _dividendsByRoot;
 	private IntradayBarCache? _intradayCache;
 	// Far-expiry bid/ask from the daily chain sweep (keyed by OCC symbol). The sweep only runs once per
@@ -53,8 +54,11 @@ internal sealed class OpenCandidateEvaluator
 	/// proposals even when their FinalScore is at or below <c>minScoreToOpen</c>. This is a real override, not a
 	/// display filter — the emitted proposals are ordinary ranked picks, so with <c>--submit</c> the auto-executor
 	/// will place the top one even if it scored below the threshold. Only the scan paths (live and theoretical)
-	/// pass it; watch and the backtest runner leave it false.</param>
-	public OpenCandidateEvaluator(AIConfig config, IQuoteSource quotes, string pricingMode = SuggestionPricing.Mid, HistoricalPriceCache? priceCache = null, bool backtestMode = false, bool enableChainSnapshot = false, IReadOnlyDictionary<string, IReadOnlyList<DividendEvent>>? dividendsByRoot = null, bool showAllScores = false)
+	/// pass it; watch and the backtest runner leave it false. It also scores candidates the event veto would drop, emitting them
+	/// Informational (never auto-executed) with <see cref="OpenProposal.EventVetoReason"/> set.</param>
+	/// <param name="placeEventVetoed">`wa ai scan --all --submit-override`: the event-vetoed candidates <paramref name="showAllScores"/>
+	/// surfaces stay tradeable (not Informational), so the auto-executor may place one. They still rank after every non-vetoed candidate.</param>
+	public OpenCandidateEvaluator(AIConfig config, IQuoteSource quotes, string pricingMode = SuggestionPricing.Mid, HistoricalPriceCache? priceCache = null, bool backtestMode = false, bool enableChainSnapshot = false, IReadOnlyDictionary<string, IReadOnlyList<DividendEvent>>? dividendsByRoot = null, bool showAllScores = false, bool placeEventVetoed = false)
 	{
 		_config = config;
 		_quotes = quotes;
@@ -63,6 +67,7 @@ internal sealed class OpenCandidateEvaluator
 		_backtestMode = backtestMode;
 		_enableChainSnapshot = enableChainSnapshot && !backtestMode;
 		_showAllScores = showAllScores;
+		_placeEventVetoed = placeEventVetoed;
 		_dividendsByRoot = dividendsByRoot;
 	}
 
@@ -478,6 +483,26 @@ internal sealed class OpenCandidateEvaluator
 			var whipsawFactor = ComputeWhipsawFactor(shortHorizonHv, historicalVolAnnual, cfg.Weights.Whipsaw);
 			var tickerEvents = ApplyHistoricalDividend(eventCalendar.Get(tickerGroup.Key), tickerGroup.Key, ctx.Now);
 
+			// Event veto (earnings through a short, ex-div through a short call), applied before scoring like the 0DTE
+			// gate. A vetoed skeleton is dropped, except under `--all`: then it is scored and emitted with the reason (see
+			// TagEventVeto), display-only unless `--submit-override` also lets it be placed.
+			var admitted = new List<(CandidateSkeleton Skel, string? Veto)>();
+			var vetoedCount = 0;
+			string? firstVetoReason = null;
+			foreach (var skel in gatedGroup)
+			{
+				var veto = EventVeto.ShouldVeto(skel, ctx.Now, tickerEvents, cfg.Indicators.Events, out var vetoReason) ? vetoReason ?? "event veto" : null;
+				if (veto != null)
+				{
+					vetoedCount++;
+					firstVetoReason ??= veto;
+					if (!_showAllScores) continue;
+				}
+				admitted.Add((skel, veto));
+			}
+			if (debug && vetoedCount > 0)
+				Console.Error.WriteLine($"[debug] {tickerGroup.Key} event veto: {vetoedCount} candidate(s) — first: {firstVetoReason}{(_showAllScores ? (_placeEventVetoed ? " | --all --submit-override: scored, placeable" : " | --all: scored display-only") : "")}");
+
 			var shortVerticalRejects = debug
 				? new Dictionary<CandidateScorer.ShortVerticalRejectReason, int>()
 				: null;
@@ -504,15 +529,16 @@ internal sealed class OpenCandidateEvaluator
 				// Debug path stays serial: the per-skeleton rejection counters and Console.Error writes
 				// need ordered, single-threaded access. Scoring volume in debug mode is the cost of getting
 				// the diagnostic output, which is the whole point of running with --debug.
-				foreach (var skel in gatedGroup)
+				foreach (var (skel, veto) in admitted)
 				{
 					var skelBias = BiasForDte((skel.TargetExpiry.Date - ctx.Now.Date).Days);
-					var p = CandidateScorer.Score(skel, spot, ctx.Now, mergedQuotes, skelBias, cfg, historicalVolAnnual > 0m ? historicalVolAnnual : null, _pricingMode, sentimentScore: sentimentScore, events: tickerEvents, snapshotTradeable: snapshotTradeable, ivSolveAsOf: ivSolveAsOf, vetoNow: ctx.Now, realizedVol: realizedVol);
+					var p = CandidateScorer.Score(skel, spot, ctx.Now, mergedQuotes, skelBias, cfg, historicalVolAnnual > 0m ? historicalVolAnnual : null, _pricingMode, sentimentScore: sentimentScore, events: tickerEvents, snapshotTradeable: snapshotTradeable, ivSolveAsOf: ivSolveAsOf, realizedVol: realizedVol);
 					if (p != null && whipsawFactor < 1m && IsCreditStructure(skel.StructureKind))
 					{
 						var adjusted = CandidateScorer.ApplyFactor(p.FinalScore ?? 0m, whipsawFactor);
 						p = p with { FinalScore = adjusted };
 					}
+					p = TagEventVeto(p, veto);
 					if (p == null)
 					{
 						rejectedByStructure![skel.StructureKind] = rejectedByStructure.GetValueOrDefault(skel.StructureKind) + 1;
@@ -527,7 +553,7 @@ internal sealed class OpenCandidateEvaluator
 						}
 						if (skel.StructureKind == OpenStructureKind.ShortPutVertical || skel.StructureKind == OpenStructureKind.ShortCallVertical)
 						{
-							var reason = CandidateScorer.DiagnoseShortVerticalRejection(skel, mergedQuotes, out var detail, ctx.Now, cfg, tickerEvents, spot);
+							var reason = CandidateScorer.DiagnoseShortVerticalRejection(skel, mergedQuotes, out var detail, cfg, spot);
 							shortVerticalRejects![reason] = shortVerticalRejects.GetValueOrDefault(reason) + 1;
 							if (debugRejectLinesLeft-- > 0)
 								Console.Error.WriteLine($"[debug] {skel.Ticker} {skel.StructureKind} dropped: {reason} ({detail})");
@@ -548,20 +574,19 @@ internal sealed class OpenCandidateEvaluator
 				// scoredByStructure insertion order — and downstream tie-breaking in RankForOutput —
 				// bit-identical to the serial path. Fans out in backtests too: the runner probes a day's first
 				// minute alone (it usually opens), so that minute's scoring is the only work in flight.
-				var skels = gatedGroup.ToList();
-				var results = new OpenProposal?[skels.Count];
+				var results = new OpenProposal?[admitted.Count];
 				var scoreOpts = new ParallelOptions { CancellationToken = cancellation };
-				Parallel.For(0, skels.Count, scoreOpts, i =>
+				Parallel.For(0, admitted.Count, scoreOpts, i =>
 				{
-					var skel = skels[i];
+					var (skel, veto) = admitted[i];
 					var skelBias = BiasForDte((skel.TargetExpiry.Date - ctx.Now.Date).Days);
-					var p = CandidateScorer.Score(skel, spot, ctx.Now, mergedQuotes, skelBias, cfg, historicalVolAnnual > 0m ? historicalVolAnnual : null, _pricingMode, sentimentScore: sentimentScore, events: tickerEvents, snapshotTradeable: snapshotTradeable, ivSolveAsOf: ivSolveAsOf, vetoNow: ctx.Now, realizedVol: realizedVol);
+					var p = CandidateScorer.Score(skel, spot, ctx.Now, mergedQuotes, skelBias, cfg, historicalVolAnnual > 0m ? historicalVolAnnual : null, _pricingMode, sentimentScore: sentimentScore, events: tickerEvents, snapshotTradeable: snapshotTradeable, ivSolveAsOf: ivSolveAsOf, realizedVol: realizedVol);
 					if (p != null && whipsawFactor < 1m && IsCreditStructure(skel.StructureKind))
 					{
 						var adjusted = CandidateScorer.ApplyFactor(p.FinalScore ?? 0m, whipsawFactor);
 						p = p with { FinalScore = adjusted };
 					}
-					results[i] = p;
+					results[i] = TagEventVeto(p, veto);
 				});
 				foreach (var p in results)
 				{
@@ -678,7 +703,9 @@ internal sealed class OpenCandidateEvaluator
 			// so `--all --submit` will place the top one even when it scored below the threshold that normally
 			// suppresses it. Every downstream guard (liquidity, dedup, cash, per-day cap) still applies. Without
 			// `--all` the gate stands: only candidates the score endorses (FinalScore > minScoreToOpen) are emitted.
-			var selected = _showAllScores ? ranked : ranked.Where(p => (p.FinalScore ?? 0m) > minScore);
+			// Event-vetoed proposals (present only under `--all`) rank after every tradeable one so they never take a
+			// top-N slot from a candidate that could actually be placed. OrderBy is stable: score order holds within each group.
+			var selected = _showAllScores ? ranked.OrderBy(p => p.EventVetoReason != null) : ranked.Where(p => (p.FinalScore ?? 0m) > minScore);
 			foreach (var proposal in selected.Take(cfg.TopNPerTicker))
 				output.Add(proposal);
 
@@ -795,6 +822,9 @@ internal sealed class OpenCandidateEvaluator
 		}
 		return annotated;
 	}
+
+	/// <summary>Marks a scored candidate the event veto would have dropped (`--all` only) with the reason; display-only unless `--submit-override` made it placeable.</summary>
+	private OpenProposal? TagEventVeto(OpenProposal? p, string? veto) => p != null && veto != null ? p with { EventVetoReason = veto, Informational = p.Informational || !_placeEventVetoed } : p;
 
 	internal static IReadOnlyList<OpenProposal> RankForOutput(IEnumerable<OpenProposal> proposals)
 	{

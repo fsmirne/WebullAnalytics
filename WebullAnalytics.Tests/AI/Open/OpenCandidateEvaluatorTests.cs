@@ -1,6 +1,7 @@
 ﻿using WebullAnalytics.AI;
 using WebullAnalytics.AI.Output;
 using WebullAnalytics.AI.Sources;
+using WebullAnalytics.Pricing;
 using Xunit;
 
 namespace WebullAnalytics.Tests.AI.Open;
@@ -109,6 +110,47 @@ public class OpenCandidateEvaluatorTests
 			Assert.All(proposals, p => Assert.True(p.Qty <= 3));
 		}
 
+	// Earnings the day after Now sit inside every short-leg candidate's life, so the event veto drops all of them. A normal
+	// run emits none; `--all` (showAllScores) scores them anyway and emits them with the veto reason, after any candidate the
+	// veto left alone: display-only, or placeable when `--submit-override` (placeEventVetoed) is also given.
+	[Theory]
+	[InlineData(false, false)]
+	[InlineData(true, false)]
+	[InlineData(true, true)]
+	public async Task EventVetoDropsCandidatesUnlessShowAll(bool showAll, bool placeVetoed)
+	{
+		var overridePath = Path.Combine(Path.GetTempPath(), $"wa-events-{Guid.NewGuid():N}.json");
+		File.WriteAllText(overridePath, "{\"SPY\":{\"earnings\":\"2026-04-21\"}}");
+		try
+		{
+			var cfg = BuildConfig(new OpenerConfig { TopNPerTicker = 50, MinScoreToOpen = decimal.MinValue });
+			cfg.Indicators.Events = new OpenerEventsConfig { Enabled = true, OverrideFilePath = overridePath };
+			var quotes = new BsUniversalQuotes(spot: 500m, now: new DateTime(2026, 4, 20, 10, 0, 0), iv: 0.40m);
+			var ctx = BuildContext(cash: 1_000_000m, spot: 500m, quotes: quotes);
+			var src = new StaticQuoteSource(new QuoteSnapshot(new Dictionary<string, OptionContractQuote>(), new Dictionary<string, decimal> { ["SPY"] = 500m }));
+			var proposals = await new OpenCandidateEvaluator(cfg, src, showAllScores: showAll, placeEventVetoed: placeVetoed).EvaluateAsync(ctx, TestContext.Current.CancellationToken);
+
+			var vetoable = proposals.Where(p => WebullAnalytics.AI.Events.EventVeto.IsVetoable(p.StructureKind)).ToList();
+			if (!showAll)
+			{
+				Assert.Empty(vetoable);
+				return;
+			}
+			Assert.NotEmpty(vetoable);
+			Assert.All(vetoable, p =>
+			{
+				Assert.Equal(!placeVetoed, p.Informational);
+				Assert.Contains("earnings on 2026-04-21", p.EventVetoReason);
+			});
+			var firstVetoed = proposals.ToList().FindIndex(p => p.EventVetoReason != null);
+			Assert.All(proposals.Skip(firstVetoed), p => Assert.NotNull(p.EventVetoReason));
+		}
+		finally
+		{
+			File.Delete(overridePath);
+		}
+	}
+
 	[Fact]
 	public void RankForOutputUsesFinalScoreForCalendars()
 	{
@@ -191,6 +233,37 @@ public class OpenCandidateEvaluatorTests
 		var ev = new OpenCandidateEvaluator(cfg, src);
 		await ev.EvaluateAsync(ctx, TestContext.Current.CancellationToken);
 		Assert.True(src.Probed, "expected the bootstrap probe to fetch when the chain spans only the front expiry");
+	}
+
+	/// <summary>Fake quote dictionary: prices every requested symbol by Black-Scholes at one IV, with a 2-cent book around the
+	/// model price, so spreads, calendars and diagonals price coherently (flat quotes leave only single long legs scoreable).</summary>
+	private sealed class BsUniversalQuotes : IReadOnlyDictionary<string, OptionContractQuote>
+	{
+		private readonly decimal _spot, _iv;
+		private readonly DateTime _now;
+		public BsUniversalQuotes(decimal spot, DateTime now, decimal iv) { _spot = spot; _now = now; _iv = iv; }
+		public OptionContractQuote this[string key]
+		{
+			get
+			{
+				var parsed = ParsingHelpers.ParseOptionSymbol(key)!;
+				var years = Math.Max((parsed.ExpiryDate.Date.AddHours(16) - _now).TotalDays, 0.01) / 365.0;
+				var mid = Math.Max(OptionMath.BlackScholes(_spot, parsed.Strike, new OptionTime(years, years), 0.0, _iv, parsed.CallPut), 0.02m);
+				return TestQuote.Q(Math.Round(mid - 0.01m, 2), Math.Round(mid + 0.01m, 2), _iv, openInterest: 10_000);
+			}
+		}
+		public IEnumerable<string> Keys => Array.Empty<string>();
+		public IEnumerable<OptionContractQuote> Values => Array.Empty<OptionContractQuote>();
+		public int Count => 0;
+		public bool ContainsKey(string key) => ParsingHelpers.ParseOptionSymbol(key) != null;
+		public IEnumerator<KeyValuePair<string, OptionContractQuote>> GetEnumerator() => Enumerable.Empty<KeyValuePair<string, OptionContractQuote>>().GetEnumerator();
+		public bool TryGetValue(string key, out OptionContractQuote value)
+		{
+			if (!ContainsKey(key)) { value = null!; return false; }
+			value = this[key];
+			return true;
+		}
+		System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
 	}
 
 	/// <summary>Fake quote dictionary: returns a constant 1.00/1.10 quote with the given IV for every requested symbol.</summary>
