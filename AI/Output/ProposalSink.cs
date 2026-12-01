@@ -121,8 +121,8 @@ internal sealed class ProposalSink
 			{
 				foreach (var leg in p.Legs)
 				{
-					var legLimit = SuggestionPricing.PriceFor(leg, _suggestPricing)!.Value.ToString("F2", CultureInfo.InvariantCulture);
-					rows.Add(new Markup($"[dim]{_cmdPrefix} wa trade place \"{Markup.Escape($"{leg.Action}:{leg.Symbol}:{leg.Qty}")}\" --limit {legLimit}[/]"));
+					var legPlace = ReproductionCommands.FormatPlace($"{leg.Action}:{leg.Symbol}:{leg.Qty}", 1, SuggestionPricing.PriceFor(leg, _suggestPricing)!.Value);
+					rows.Add(new Markup($"[dim]{_cmdPrefix} {Markup.Escape(legPlace)}[/]"));
 				}
 			}
 			else

@@ -3,6 +3,7 @@ using Spectre.Console.Cli;
 using Spectre.Console.Rendering;
 using System.ComponentModel;
 using System.Globalization;
+using WebullAnalytics.AI;
 using WebullAnalytics.Api;
 using WebullAnalytics.Positions;
 
@@ -370,6 +371,20 @@ internal sealed class TradePlaceCommand : AsyncCommand<TradePlaceSettings>
 		var optionRoots = legs.Where(l => l.Option != null).Select(l => l.Option!.Root).Distinct().ToList();
 		if (optionRoots.Count > 1)
 		{ AnsiConsole.MarkupLine("[red]Error:[/] combo order legs must share one underlying symbol."); return 2; }
+
+		// 4a. A coarse-tick root's prices must sit on its tick (OptionPriceRounding.CoarseTickTickers): Webull took an SPXW vertical at 2.03
+		// (SPXW combos trade in $0.05) and cancelled it, so refuse it here. Other roots are not checked.
+		if (optionRoots.Count == 1 && OptionPriceRounding.CoarseTickTickers.Contains(optionRoots[0]))
+		{
+			foreach (var (price, flag) in new[] { (limit, "--limit"), (stop, "--stop") })
+			{
+				if (price is not decimal px) continue;
+				var tick = OptionPriceRounding.Tick(px, optionCount, optionRoots[0]);
+				if (px % tick == 0m) continue;
+				AnsiConsole.MarkupLine($"[red]Error:[/] {flag} {px.ToString(CultureInfo.InvariantCulture)} is not on the {optionRoots[0]} tick for a {optionCount}-leg order (${tick.ToString("F2", CultureInfo.InvariantCulture)}); nearest is {OptionPriceRounding.RoundToTick(px, optionCount, optionRoots[0]).ToString("F2", CultureInfo.InvariantCulture)}.");
+				return 2;
+			}
+		}
 
 		// 5. Resolve combo side (explicit --side or inferred from leg structure).
 		string? side;

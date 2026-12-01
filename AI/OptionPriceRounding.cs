@@ -43,16 +43,18 @@ internal static class OptionPriceRounding
 	/// <summary>The penny program's all-penny classes: $0.01 at every premium, single-leg and complex.</summary>
 	internal static readonly IReadOnlySet<string> AllPennyTickers = new HashSet<string>(["SPY", "QQQ", "IWM"], StringComparer.OrdinalIgnoreCase);
 
+	/// <summary>The classes whose tick is known to be coarser than a penny for every order shape: $0.05 net on a combo, $0.05/$0.10 on a
+	/// single leg. Webull accepts an off-tick order in these and then cancels it, so a limit printed or typed for them must be on the tick.
+	/// For every other class this helper's single-leg tick is a conservative guess, not the exchange's rule.</summary>
+	internal static readonly IReadOnlySet<string> CoarseTickTickers = new HashSet<string>(["SPX", "SPXW"], StringComparer.OrdinalIgnoreCase);
+
 	/// <summary>Price increment the exchange accepts for an order of this shape at this price.</summary>
 	internal static decimal Tick(decimal price, int legCount, string ticker)
 	{
 		if (string.Equals(ticker, "XSP", StringComparison.OrdinalIgnoreCase) || AllPennyTickers.Contains(ticker)) return 0.01m;
 
-		var isSpxClass = string.Equals(ticker, "SPX", StringComparison.OrdinalIgnoreCase)
-			|| string.Equals(ticker, "SPXW", StringComparison.OrdinalIgnoreCase);
-
 		if (legCount >= 2)
-			return isSpxClass ? 0.05m : 0.01m;
+			return CoarseTickTickers.Contains(ticker) ? 0.05m : 0.01m;
 		return price >= 3.00m ? 0.10m : 0.05m;
 	}
 }

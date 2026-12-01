@@ -29,16 +29,31 @@ internal static class ReproductionCommands
 		return lines;
 	}
 
+
+	/// <summary>The OCR path's place line: the ticket's own limit, as the broker showed it (already on the tick).</summary>
 	private static string PlaceLine(IEnumerable<ProposalLeg> legs, decimal limitPerShare, string suffix = "") =>
 		$"wa trade place \"{TradesArg(legs)}\" --limit {limitPerShare.ToString("F2", CultureInfo.InvariantCulture)}{suffix}";
 
 	/// <summary>A <c>wa trade place</c> line for <paramref name="tradesArg"/> at the signed per-share net (credit positive, debit negative). A combo
 	/// names its --side from that sign rather than leaving it to the leg-structure inferrer, which can't tell: an inverted diagonal or a roll is
-	/// a debit or a credit depending on the prices (the inferrer reads every diagonal as a debit). A single leg's side is its own action.</summary>
+	/// a debit or a credit depending on the prices (the inferrer reads every diagonal as a debit). A single leg's side is its own action.
+	/// On a coarse-tick root (<see cref="OptionPriceRounding.CoarseTickTickers"/>) the limit is rounded to that root's tick, as the auto-executors
+	/// submit it: an unrounded SPXW vertical mid (2.025, printed as --limit 2.03) was copied, placed, and cancelled by Webull, since SPXW
+	/// combos trade in $0.05. Other roots keep the price to the cent.</summary>
 	internal static string FormatPlace(string tradesArg, int legCount, decimal signedNetPerShare, string suffix = "")
 	{
 		var side = legCount > 1 ? $" --side {(signedNetPerShare >= 0m ? "sell" : "buy")}" : "";
-		return $"wa trade place \"{tradesArg}\"{side} --limit {Math.Abs(signedNetPerShare).ToString("F2", CultureInfo.InvariantCulture)}{suffix}";
+		var limit = RootOf(tradesArg) is { } root && OptionPriceRounding.CoarseTickTickers.Contains(root)
+			? OptionPriceRounding.RoundToTick(Math.Abs(signedNetPerShare), legCount, root)
+			: Math.Abs(signedNetPerShare);
+		return $"wa trade place \"{tradesArg}\"{side} --limit {limit.ToString("F2", CultureInfo.InvariantCulture)}{suffix}";
+	}
+
+	/// <summary>The option root of the first leg of a <c>action:SYMBOL:qty</c> list; null when it names no option.</summary>
+	private static string? RootOf(string tradesArg)
+	{
+		var parts = tradesArg.Split(',')[0].Split(':');
+		return parts.Length >= 2 ? ParsingHelpers.ParseOptionSymbol(parts[1])?.Root : null;
 	}
 
 	private static string SignedPlaceLine(IReadOnlyList<ProposalLeg> legs, decimal signedNetPerShare, string suffix = "") =>
@@ -78,4 +93,5 @@ internal static class ReproductionCommands
 			return groups.Select(g => SignedPlaceLine(g.Legs, SuggestionPricing.TryGetSignedNetPerShare(g.Legs, suggestPricing) ?? 0m, $"  # {g.Label}"));
 		return new[] { SignedPlaceLine(p.Legs, SuggestionPricing.TryGetSignedNetPerShare(p.Legs, suggestPricing) ?? p.DebitOrCreditPerContract / 100m) };
 	}
+
 }
