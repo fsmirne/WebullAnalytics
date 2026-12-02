@@ -1,5 +1,6 @@
 ﻿using WebullAnalytics.AI;
 using WebullAnalytics.AI.Output;
+using WebullAnalytics.Analyze;
 using Xunit;
 
 namespace WebullAnalytics.Tests.AI.Open;
@@ -103,6 +104,23 @@ public class OpenProposalSinkTests
 		var json = OpenProposalSink.SerializeTickRecord(mode: "watch", ticker: "SPY", strategy: "DC", spot: null, openCount: 0, mgmtCount: 0, topCandidate: null, minScoreToOpen: 0.002m);
 		Assert.Contains("\"top\":null", json);
 		Assert.Contains("\"spot\":null", json);
+	}
+
+	[Fact]
+	public void TickRecordCarriesTheCascadeReadingWhenOneWasTaken()
+	{
+		var terrain = new CascadeTerrain(new SqueezeTerrain(7180m, Trigger: 7220m, ShortGamma: true, CallWall: 7250m, PutWall: 7100m, DailyMove: 90m), new DateTime(2026, 11, 20), null, null, null, null, 0m, 0m, 0m, 22);
+		var inputs = new CascadeInputs(null, null, null, null, null, 20m, 20m, 21m, null, null, null, null);
+		var bull = new CascadeSetupEvaluation(CascadeRegime.BullCascade, 67, true, [new FactorScore("Short-Gamma Terrain", 17, 20, ""), new FactorScore("VWAP Breakout Tape", null, 20, "")], []);
+		var bear = new CascadeSetupEvaluation(CascadeRegime.BearCascade, 35, false, [], []);
+		var reading = new CascadeReading(CascadeRegime.BullCascade, bull, new Dictionary<CascadeRegime, CascadeSetupEvaluation> { [CascadeRegime.BullCascade] = bull, [CascadeRegime.BearCascade] = bear }, terrain, inputs, 65);
+
+		var json = OpenProposalSink.SerializeTickRecord("watch", "SPXW", "CASCADE", 7181m, 0, 0, null, 0.002m, reading, 7180.5m);
+
+		Assert.Contains("\"cascade\":{\"spot\":7180.5,\"primary\":\"BullCascade\",\"trigger\":65,", json);
+		Assert.Contains("{\"setup\":\"BullCascade\",\"score\":67,\"gates\":true,\"factors\":[{\"name\":\"Short-Gamma Terrain\",\"points\":17},{\"name\":\"VWAP Breakout Tape\",\"points\":null}]}", json);
+		Assert.Contains("{\"setup\":\"BearCascade\",\"score\":35,\"gates\":false,\"factors\":[]}", json);
+		Assert.Contains("\"cascade\":null", OpenProposalSink.SerializeTickRecord("watch", "SPXW", "CASCADE", 7181m, 0, 0, null, 0.002m));
 	}
 
 	[Fact]

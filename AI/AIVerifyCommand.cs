@@ -124,7 +124,12 @@ internal sealed record LiveWatchProposal(
 	IReadOnlyList<decimal> Breakevens,
 	IReadOnlyDictionary<string, LiveLegQuote> LegQuotes,
 	decimal? Pop = null,
-	decimal? Ev = null);
+	decimal? Ev = null,
+	string? BlockedReason = null)
+{
+	/// <summary>The account could not size it (cash reserve, or sized to 0 contracts): the watch picked it, but nothing was placed.</summary>
+	public bool Blocked => BlockedReason != null;
+}
 
 internal sealed record VerifyLeg(string Action, string Symbol, decimal? PricePerShare);
 
@@ -291,7 +296,7 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 		var followThrough = LastQuotedSession(quoteStore, ticker, until, followCap);
 
 		// Live picks as the backtest's --replay books them (the executor's submit price per order group, no entry slippage).
-		var (liveReplayOpens, liveReplayWarnings) = isCascade ? ([], []) : ProposalReplayLoader.Load(propPath, since, until, config.Opener);
+		var (liveReplayOpens, liveReplayWarnings) = isCascade ? ([], []) : ProposalReplayLoader.Load(propPath, since, until, config.Opener, includeBlocked: true);
 		var liveReplayByDate = liveReplayOpens.GroupBy(o => DateOnly.FromDateTime(o.OpenEt)).ToDictionary(g => g.Key, g => g.First());
 
 		var allRows = new List<VerifyRow>();
@@ -324,6 +329,10 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 			allRows.Add(await FollowPicksAsync(row, live, liveReplayByDate, liveReplayWarnings, harness, followThrough, cancellation));
 		}
 
+		// A pick the account could not size still counts as live's pick (at 0 lots); the note says so.
+		allRows = allRows.Select(r => r.LiveProposal?.BlockedReason is { } reason ? r with { Note = JoinNote(r.Note, $"live x0: {reason}") } : r).ToList();
+		foreach (var warning in ConfigDriftWarnings(ticker, settings.Strategy, since))
+			AnsiConsole.MarkupLine($"[yellow]⚠ {Markup.Escape(warning)}[/]");
 		AIVerifyRenderer.Render(since, until, ticker, strategy, allRows, followThrough, settings.Detail);
 
 		return 0;
@@ -365,6 +374,17 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 		return AIContext.ResolveConfig(shim);
 	}
 
+	/// <summary>One warning per config layer last written after <paramref name="since"/> began: every day is replayed with today's config, so
+	/// days before that write may be judged against settings the live watch was not running.</summary>
+	internal static IEnumerable<string> ConfigDriftWarnings(string ticker, string? strategy, DateTime since)
+	{
+		var layers = AIContext.ResolveLayers(new VerifySingleTickerShim { Ticker = ticker, Strategy = strategy }, out _, out _) ?? [];
+		return layers
+			.Select(l => (Name: Path.GetFileName(l.AbsPath), Modified: File.GetLastWriteTime(l.AbsPath)))
+			.Where(l => l.Modified > since.Date)
+			.Select(l => $"{l.Name} was modified {l.Modified:yyyy-MM-dd HH:mm}, inside the window: days before then are replayed with today's config, which the live watch may not have been running.");
+	}
+
 	private static TimeSpan MinuteOf(DateTime t) => new(t.Hour, t.Minute, 0);
 
 	/// <summary>The first minute the strategy may open: the RTH open, or the entry window's start when later.</summary>
@@ -400,8 +420,12 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 				var proposal = ParseLiveOpen(root, tsEt.Value, opener);
 				if (proposal == null) continue;
 
-				// Cascade: keep the first qualifying open proposal per cascade setup per day.
-				if (isCascade && day.Proposals.Any(p => p.CascadeSetup == proposal.CascadeSetup)) continue;
+				// Cascade: keep the first open proposal per cascade setup per day, preferring a placeable one over a blocked one.
+				if (isCascade && day.Proposals.FindIndex(p => p.CascadeSetup == proposal.CascadeSetup) is var i and >= 0)
+				{
+					if (day.Proposals[i].Blocked && !proposal.Blocked) day.Proposals[i] = proposal;
+					continue;
+				}
 				day.Proposals.Add(proposal);
 			}
 		}
@@ -418,15 +442,19 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 		return days;
 	}
 
-	private static LiveWatchProposal? PickScoredLive(IReadOnlyList<LiveWatchProposal> opens)
+	/// <summary>The day's live pick: the top-finalScore open at the first minute with a placeable open, or, when the account could size none
+	/// all day, at the first minute with a blocked one (the watch still picked it).</summary>
+	internal static LiveWatchProposal? PickScoredLive(IReadOnlyList<LiveWatchProposal> opens)
 	{
-		if (opens.Count == 0) return null;
-		var firstMinute = opens.Min(p => MinuteOf(p.TimestampEt));
-		return opens.Where(p => MinuteOf(p.TimestampEt) == firstMinute).MaxBy(p => p.FinalScore ?? decimal.MinValue);
+		var pool = opens.Any(p => !p.Blocked) ? opens.Where(p => !p.Blocked).ToList() : opens.ToList();
+		if (pool.Count == 0) return null;
+		var firstMinute = pool.Min(p => MinuteOf(p.TimestampEt));
+		return pool.Where(p => MinuteOf(p.TimestampEt) == firstMinute).MaxBy(p => p.FinalScore ?? decimal.MinValue);
 	}
 
 	/// <summary>Parses one watch record into a live open, or null when it is not one the watch would submit: not an open,
-	/// outside RTH or the entry window, informational, cash-reserve blocked, zero qty, or legless.</summary>
+	/// outside RTH or the entry window, informational, or legless. A cash-reserve-blocked or 0-contract open is kept, with its
+	/// <see cref="LiveWatchProposal.BlockedReason"/>: the watch picked it even though the account could not size it.</summary>
 	private static LiveWatchProposal? ParseLiveOpen(JsonElement root, DateTime tsEt, OpenerConfig opener)
 	{
 		var type = Str(root, "type") ?? "open";
@@ -434,9 +462,8 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 		if (tsEt.TimeOfDay < Pricing.OptionMath.MarketOpen || tsEt.TimeOfDay >= Pricing.OptionMath.MarketClose) return null;
 		if (!opener.IsWithinEntryWindow(tsEt.TimeOfDay)) return null;
 		if (root.TryGetProperty("informational", out var inf) && inf.ValueKind == JsonValueKind.True) return null;
-		if (root.TryGetProperty("cashReserveBlocked", out var crb) && crb.ValueKind == JsonValueKind.True) return null;
-		var qty = (int)(Dec(root, "qty") ?? 0m);
-		if (qty < 1) return null;
+		var qty = Math.Max((int)(Dec(root, "qty") ?? 0m), 0);
+		var blockedReason = root.TryGetProperty("cashReserveBlocked", out var crb) && crb.ValueKind == JsonValueKind.True ? "cash reserve" : qty < 1 ? "sized to 0" : null;
 
 		var legQuotes = ParseLegQuotes(root);
 		var legs = ParseProposalLegs(root, legQuotes);
@@ -462,7 +489,7 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 
 		return new LiveWatchProposal(
 			tsEt, Str(root, "structure") ?? "", qty, legs, spot, netPerShare, Dec(root, "rawScore"), Dec(root, "finalScore"), repIv,
-			cascadeSetup, cascadeScore, ParseBreakevens(root), legQuotes, Dec(root, "pop"), Dec(root, "ev"));
+			cascadeSetup, cascadeScore, ParseBreakevens(root), legQuotes, Dec(root, "pop"), Dec(root, "ev"), blockedReason);
 	}
 
 	private static BacktestFill? FirstOpen(BacktestResult result) => result.Fills.FirstOrDefault(f => f.Kind == BacktestFillKind.Open);

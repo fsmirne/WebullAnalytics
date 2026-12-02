@@ -50,7 +50,9 @@ internal sealed class WatchOpenerRunner(LiveTickDeps deps, OpenCandidateEvaluato
 			NarrateGate();
 			// Persisted heartbeat: the console pulse dies with the terminal, so in the proposal LOG a day suppressed by MinScoreToOpen was indistinguishable from a watch
 			// that never ran (2026-08-03). One lean type:"tick" line per successful run records liveness plus the best pre-gate candidate's score; type=="open" consumers never see them.
-			openSink?.EmitTick(spot, openCount, mgmtCount, openEvaluator?.LastTopCandidate, config.Opener.MinScoreToOpen);
+			// A run that read the cascade regime records the reading (scores, gates, factors), so a live-vs-backtest confirmation that differs near the trigger can be settled afterwards.
+			var cascadeReading = deps.CascadeOpener is { } cascade && cascade.LastReadAt == frame.Now ? cascade.LastReading : null;
+			openSink?.EmitTick(spot, openCount, mgmtCount, openEvaluator?.LastTopCandidate, config.Opener.MinScoreToOpen, cascadeReading, deps.CascadeOpener?.LastSpot);
 			ConsecutiveFailures = 0;
 			_outage.Succeeded(DateTime.Now);
 		}

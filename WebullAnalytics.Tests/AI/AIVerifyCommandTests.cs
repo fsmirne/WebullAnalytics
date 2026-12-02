@@ -373,6 +373,19 @@ public class AIVerifyCommandTests
 	}
 
 	[Fact]
+	public void PickScoredLive_PrefersAPlaceablePickAndFallsBackToABlockedOne()
+	{
+		var legs = new List<VerifyLeg> { new("buy", "SPY261211C00731000", 13.70m) };
+		var blocked0930 = MakeProposal("LongDiagonal", legs, timestamp: new DateTime(2026, 11, 18, 9, 30, 40)) with { Qty = 0, BlockedReason = "cash reserve" };
+		var placed1035 = MakeProposal("LongDiagonal", legs, timestamp: new DateTime(2026, 11, 18, 10, 35, 0));
+
+		Assert.Same(placed1035, AIVerifyCommand.PickScoredLive([blocked0930, placed1035]));
+		Assert.Same(blocked0930, AIVerifyCommand.PickScoredLive([blocked0930]));
+		Assert.True(blocked0930.Blocked);
+		Assert.False(placed1035.Blocked);
+	}
+
+	[Fact]
 	public void FindEarlyOpen_FlagsOnlyWhenLiveEvaluatedTheBacktestsEarlierMinute()
 	{
 		var live = MakeProposal("LongDiagonal", [new VerifyLeg("buy", "SPY261211C00731000", 13.70m)], timestamp: new DateTime(2026, 10, 9, 10, 0, 12));

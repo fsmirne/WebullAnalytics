@@ -47,11 +47,13 @@ internal sealed class OpenProposalSink
 	/// <summary>Writes one lean <c>type:"tick"</c> heartbeat line per watch tick (JSONL only, no console — the watch's own per-tick pulse covers the terminal). Records that the loop RAN and what the
 	/// opener's best pre-gate candidate scored, so a day suppressed by MinScoreToOpen is distinguishable from a dead watch after the fact (2026-08-03: watch ran all day, emitted nothing, and the log
 	/// couldn't prove it). Every replay/harness consumer filters <c>type=="open"</c>, so these lines are invisible to them by construction.</summary>
-	public void EmitTick(decimal? spot, int openCount, int mgmtCount, OpenProposal? topCandidate, decimal minScoreToOpen) => WebullAnalytics.IO.SharedFileAppender.AppendLine(_path, SerializeTickRecord(_mode, _ticker, _strategy, spot, openCount, mgmtCount, topCandidate, minScoreToOpen));
+	public void EmitTick(decimal? spot, int openCount, int mgmtCount, OpenProposal? topCandidate, decimal minScoreToOpen, CascadeReading? cascade = null, decimal? cascadeSpot = null) => WebullAnalytics.IO.SharedFileAppender.AppendLine(_path, SerializeTickRecord(_mode, _ticker, _strategy, spot, openCount, mgmtCount, topCandidate, minScoreToOpen, cascade, cascadeSpot));
 
 	/// <summary>Serializes one heartbeat line. Pure (no I/O) so it's unit-testable, mirroring <see cref="SerializeRecord"/>. <paramref name="topCandidate"/> is the best-ranked candidate BEFORE the
-	/// MinScoreToOpen gate — on a suppressed tick (openCount 0) its finalScore vs <paramref name="minScoreToOpen"/> is the diagnosis; null means the opener enumerated or priced nothing at all.</summary>
-	internal static string SerializeTickRecord(string mode, string ticker, string strategy, decimal? spot, int openCount, int mgmtCount, OpenProposal? topCandidate, decimal minScoreToOpen)
+	/// MinScoreToOpen gate — on a suppressed tick (openCount 0) its finalScore vs <paramref name="minScoreToOpen"/> is the diagnosis; null means the opener enumerated or priced nothing at all.
+	/// <paramref name="cascade"/> is the cascade regime reading taken on this tick (null when the tick took none): primary regime, trigger, and every setup's score, gate state and
+	/// factor points, at <paramref name="cascadeSpot"/>.</summary>
+	internal static string SerializeTickRecord(string mode, string ticker, string strategy, decimal? spot, int openCount, int mgmtCount, OpenProposal? topCandidate, decimal minScoreToOpen, CascadeReading? cascade = null, decimal? cascadeSpot = null)
 	{
 		var record = new
 		{
@@ -70,6 +72,19 @@ internal sealed class OpenProposalSink
 				finalScore = topCandidate.FinalScore,
 				rawScore = topCandidate.RawScore,
 				legs = topCandidate.Legs.Select(l => new { action = l.Action, symbol = l.Symbol, qty = l.Qty }),
+			},
+			cascade = cascade is null ? null : new
+			{
+				spot = cascadeSpot,
+				primary = cascade.PrimaryRegime.ToString(),
+				trigger = cascade.TriggerScore,
+				setups = cascade.Setups.Values.Select(s => new
+				{
+					setup = s.Regime.ToString(),
+					score = s.Score,
+					gates = s.Complete,
+					factors = s.Factors.Select(f => new { name = f.Name, points = f.Points }),
+				}),
 			},
 		};
 		return JsonSerializer.Serialize(record);

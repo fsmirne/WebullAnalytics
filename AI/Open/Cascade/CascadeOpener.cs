@@ -67,6 +67,9 @@ internal sealed class CascadeOpener
 	/// <summary>The vendor-reported spot of the most recent reading; null before the first one.</summary>
 	public decimal? LastSpot { get; private set; }
 
+	/// <summary>The reading taken at <see cref="LastReadAt"/>; null before the first read and after a failed one.</summary>
+	public CascadeReading? LastReading { get; private set; }
+
 	/// <summary>The chain the most recent reading was scored on — the book this opener's proposals were priced from.</summary>
 	public IReadOnlyDictionary<string, OptionContractQuote> LastQuotes { get; private set; } = new Dictionary<string, OptionContractQuote>(StringComparer.OrdinalIgnoreCase);
 
@@ -82,6 +85,7 @@ internal sealed class CascadeOpener
 
 		var nowEt = _toEt(ctx.Now);
 		var (read, error) = await _reader(nowEt, cancellation);
+		LastReading = read?.Reading;
 		if (read == null)
 		{
 			if (!_quiet) AnsiConsole.MarkupLine($"[yellow]cascade read failed:[/] {error}");

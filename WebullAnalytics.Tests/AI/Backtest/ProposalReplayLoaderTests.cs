@@ -137,6 +137,23 @@ public class ProposalReplayLoaderTests : IDisposable
 	}
 
 	[Fact]
+	public void IncludeBlockedFallsBackToTheFirstBlockedRecordOnlyOnADayWithNoPlaceableOne()
+	{
+		File.WriteAllLines(_path, new[]
+		{
+			OpenRecord("2026-07-15T09:31:00.0000000-04:00", blocked: true, qty: 0),   // blocked at the bell...
+			OpenRecord("2026-07-15T10:35:00.0000000-04:00", qty: 13),                 // ...placed once cash freed: still the day's pick
+			OpenRecord("2026-07-16T10:03:00.0000000-04:00", blocked: true, qty: 0),   // blocked all day: the watch's pick at 0 lots
+			OpenRecord("2026-07-16T10:04:00.0000000-04:00", blocked: true, qty: 0),
+		});
+		var (withBlocked, _) = ProposalReplayLoader.Load(_path, Since, Until, new OpenerConfig { MinScoreToOpen = 0.1m }, includeBlocked: true);
+		Assert.Equal(new[] { (new DateTime(2026, 7, 15, 10, 35, 0), 13), (new DateTime(2026, 7, 16, 10, 3, 0), 0) }, withBlocked.Select(o => (o.OpenEt, o.Qty)));
+
+		var (placeableOnly, _) = ProposalReplayLoader.Load(_path, Since, Until, new OpenerConfig { MinScoreToOpen = 0.1m });
+		Assert.Equal(new DateTime(2026, 7, 15, 10, 35, 0), Assert.Single(placeableOnly).OpenEt);
+	}
+
+	[Fact]
 	public void ConvertsUtcTimestampsToEasternWallClock()
 	{
 		File.WriteAllLines(_path, new[] { OpenRecord("2026-07-15T13:31:02.0000000Z") });   // 09:31:02 ET during DST
