@@ -80,8 +80,8 @@ internal sealed class AIVerifySettings : CommandSettings
 	}
 }
 
-/// <summary>Verdict comparing a live watch proposal/fill against the same-day backtest. Declared in increasing
-/// severity; <see cref="AIVerifyCommand.ExitCodeFor"/> maps each to the process exit code.</summary>
+/// <summary>Verdict comparing a live watch proposal/fill against the same-day backtest, declared in increasing severity. Verdicts are
+/// findings in the report, not process failures: the exit code only says whether the verify could run.</summary>
 internal enum VerifyVerdict
 {
 	/// <summary>Same structure and identical legs (or both sides declined to open), or different legs whose P&L curves agree within
@@ -211,8 +211,7 @@ internal sealed class VerifyBacktestHarness(
 /// backtest's <c>--replay</c> books it, and the backtest's own — are then followed to their exits through the last quoted session on
 /// the same engine, quotes and exit rules, so their per-lot P&L gap is what the different pick cost; scaled by the
 /// proposal's quantity it reads in the dollars the proposal would have meant.
-/// Exit code: the most severe verdict over the window — 0 match/spot shift, 3 near-tie/cadence, 5 strike-shift,
-/// 4 leg-flip, 2 could not run (no backfill / no config / no watch activity), 1 mismatch.
+/// Exit code: 0 when the verify ran, whatever its verdicts; 1 when it could not run (no quote store, no config, no watch activity).
 /// </summary>
 internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 {
@@ -231,7 +230,7 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 	/// <summary>Two picks whose P&L curves (<see cref="CurveGap"/>) differ by at most this fraction of the curves' scale are the same trade.</summary>
 	internal const double CurveMatchTolerance = 0.10;
 
-	internal const int ExitCouldNotRun = 2;
+	internal const int ExitCouldNotRun = 1;
 
 	protected override async Task<int> ExecuteAsync(CommandContext context, AIVerifySettings settings, CancellationToken cancellation)
 	{
@@ -327,18 +326,8 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 
 		AIVerifyRenderer.Render(since, until, ticker, strategy, allRows, followThrough, settings.Detail);
 
-		return ExitCodeFor(allRows.Select(r => r.Verdict).DefaultIfEmpty(VerifyVerdict.Match).Max());
+		return 0;
 	}
-
-	internal static int ExitCodeFor(VerifyVerdict verdict) => verdict switch
-	{
-		VerifyVerdict.Match or VerifyVerdict.SpotShift => 0,
-		VerifyVerdict.NearTie or VerifyVerdict.CadenceOffset => 3,
-		VerifyVerdict.StrikeShift => 5,
-		VerifyVerdict.LegFlip => 4,
-		VerifyVerdict.NoBackfill => ExitCouldNotRun,
-		_ => 1
-	};
 
 	private static (DateTime Since, DateTime Until) ResolveDateWindow(AIVerifySettings settings)
 	{

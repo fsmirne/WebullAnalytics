@@ -97,13 +97,14 @@ internal static class AIVerifyRenderer
 		var paired = rows.Where(r => PathDelta(r).HasValue).ToList();
 		if (paired.Count > 0)
 		{
-			// Split on the legs themselves, not the verdict: an early-open day can be a mismatch with identical legs.
-			var sameLegRows = paired.Where(r => AIVerifyCommand.SameLegSet(r.LiveProposal!.Legs, r.BacktestOpen!.Legs)).ToList();
-			var divergentRows = paired.Except(sameLegRows).ToList();
+			// Split on the verdict: a match or spot shift is the same trade (identical legs, or the same P&L curve), so its gap is entry price
+			// and exit timing; the rest are different picks.
+			var matchedRows = paired.Where(r => AIVerifyCommand.IsPass(r.Verdict)).ToList();
+			var divergentRows = paired.Except(matchedRows).ToList();
 			table.AddRow("[bold]Live picks P&L/lot[/]", PathTotal(paired.Select(r => r.LivePickPnl!)));
 			table.AddRow("[bold]BT picks P&L/lot[/]", PathTotal(paired.Select(r => r.BacktestPickPnl!)));
 			table.AddRow("[bold]Δ BT − Live[/]", Money(paired.Sum(r => PathDelta(r)!.Value)));
-			table.AddRow("  same legs (entry price, exit timing)", $"{Money(sameLegRows.Sum(r => PathDelta(r)!.Value))} ({Days(sameLegRows.Count)})");
+			table.AddRow("  match / spot shift (entry price, exit timing)", $"{Money(matchedRows.Sum(r => PathDelta(r)!.Value))} ({Days(matchedRows.Count)})");
 			table.AddRow("  divergent picks", $"{Money(divergentRows.Sum(r => PathDelta(r)!.Value))} ({Days(divergentRows.Count)})");
 
 			// The same per-lot paths scaled to each day's proposed size, so the gap reads in the dollars the proposal would have meant.
@@ -112,10 +113,6 @@ internal static class AIVerifyRenderer
 			table.AddRow("[bold]BT picks P&L at proposed size[/]", Money(paired.Sum(r => r.BacktestPickPnl!.PerLot * ProposedLots(r)!.Value)));
 			table.AddRow("[bold]Δ BT − Live at proposed size[/]", Money(paired.Sum(r => PathDelta(r)!.Value * ProposedLots(r)!.Value)));
 		}
-
-
-		var worst = rows.Select(r => r.Verdict).DefaultIfEmpty(VerifyVerdict.Match).Max();
-		table.AddRow("Exit code", $"{AIVerifyCommand.ExitCodeFor(worst)} ({Verdict(worst)})");
 	}
 
 	/// <summary>Three aligned one-line rows per day — Live, BT, and Δ (BT − Live) — plus the unpinned BT on an early-open day, so

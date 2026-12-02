@@ -424,19 +424,6 @@ public class AIVerifyCommandTests
 	}
 
 	[Fact]
-	public void ExitCodeFor_FollowsSeverityLadder()
-	{
-		Assert.Equal(0, AIVerifyCommand.ExitCodeFor(VerifyVerdict.Match));
-		Assert.Equal(3, AIVerifyCommand.ExitCodeFor(VerifyVerdict.NearTie));
-		Assert.Equal(3, AIVerifyCommand.ExitCodeFor(VerifyVerdict.CadenceOffset));
-		Assert.Equal(5, AIVerifyCommand.ExitCodeFor(VerifyVerdict.StrikeShift));
-		Assert.Equal(4, AIVerifyCommand.ExitCodeFor(VerifyVerdict.LegFlip));
-		Assert.Equal(2, AIVerifyCommand.ExitCodeFor(VerifyVerdict.NoBackfill));
-		Assert.Equal(1, AIVerifyCommand.ExitCodeFor(VerifyVerdict.Mismatch));
-		Assert.True(VerifyVerdict.Mismatch > VerifyVerdict.NoBackfill && VerifyVerdict.NoBackfill > VerifyVerdict.LegFlip && VerifyVerdict.LegFlip > VerifyVerdict.StrikeShift && VerifyVerdict.StrikeShift > VerifyVerdict.NearTie);
-	}
-
-	[Fact]
 	public void MarkCommand_PricesBothTradesAtTheGivenSizeSellFirst()
 	{
 		var live = MakeProposal("LongDiagonal", [
