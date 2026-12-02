@@ -84,8 +84,12 @@ internal sealed class AIVerifySettings : CommandSettings
 /// severity; <see cref="AIVerifyCommand.ExitCodeFor"/> maps each to the process exit code.</summary>
 internal enum VerifyVerdict
 {
-	/// <summary>Same structure and identical legs (or both sides declined to open).</summary>
+	/// <summary>Same structure and identical legs (or both sides declined to open), or different legs whose P&L curves agree within
+	/// <see cref="AIVerifyCommand.CurveMatchTolerance"/>: the same trade on its own moneyness.</summary>
 	Match,
+	/// <summary>A match whose strikes moved with the entry-spot difference between the two feeds: same leg shape, every strike shifted in
+	/// the spot's direction by no more than the spot gap rounded up to the strike grid, and P&L curves within the match tolerance.</summary>
+	SpotShift,
 	/// <summary>A score tie the two quote feeds broke differently (opposite-side ATM, adjacent long strike, adjacent long or short expiry). Not a pass, not a defect.</summary>
 	NearTie,
 	/// <summary>Cascade only: the same setup confirmed on a different minute of the backtest's cadence grid.</summary>
@@ -207,7 +211,7 @@ internal sealed class VerifyBacktestHarness(
 /// backtest's <c>--replay</c> books it, and the backtest's own — are then followed to their exits through the last quoted session on
 /// the same engine, quotes and exit rules, so their per-lot P&L gap is what the different pick cost; scaled by the
 /// proposal's quantity it reads in the dollars the proposal would have meant.
-/// Exit code: the most severe verdict over the window — 0 match, 3 near-tie/cadence, 5 strike-shift,
+/// Exit code: the most severe verdict over the window — 0 match/spot shift, 3 near-tie/cadence, 5 strike-shift,
 /// 4 leg-flip, 2 could not run (no backfill / no config / no watch activity), 1 mismatch.
 /// </summary>
 internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
@@ -223,6 +227,9 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 	private const int LongExpiryBandDays = 14;
 	/// <summary>Calendar days within which two short expiries count as neighboring listings (SPY's M/W/F weeklies sit 1-3 days apart).</summary>
 	private const int ShortExpiryBandDays = 3;
+
+	/// <summary>Two picks whose P&L curves (<see cref="CurveGap"/>) differ by at most this fraction of the curves' scale are the same trade.</summary>
+	internal const double CurveMatchTolerance = 0.10;
 
 	internal const int ExitCouldNotRun = 2;
 
@@ -314,7 +321,7 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 			var liveMinute = live != null ? MinuteOf(live.TimestampEt) : (TimeSpan?)null;
 			var pinned = await harness.RunDayAsync(dayDt, liveMinute, cancellation);
 			var unpinned = liveMinute > FirstEntryMinute(config.Opener) ? await harness.RunDayAsync(dayDt, null, cancellation) : null;
-			var row = CompareScoredDay(date, live, watchDay.EvalMinutes, pinned, unpinned, config.Indicators.StrikeStep);
+			var row = CompareScoredDay(date, live, watchDay.EvalMinutes, pinned, unpinned, config.Indicators.StrikeStep, RateOn(rateHistory, dayDt));
 			allRows.Add(await FollowPicksAsync(row, live, liveReplayByDate, liveReplayWarnings, harness, followThrough, cancellation));
 		}
 
@@ -325,7 +332,7 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 
 	internal static int ExitCodeFor(VerifyVerdict verdict) => verdict switch
 	{
-		VerifyVerdict.Match => 0,
+		VerifyVerdict.Match or VerifyVerdict.SpotShift => 0,
 		VerifyVerdict.NearTie or VerifyVerdict.CadenceOffset => 3,
 		VerifyVerdict.StrikeShift => 5,
 		VerifyVerdict.LegFlip => 4,
@@ -476,7 +483,7 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 
 	private static VerifyRow CompareScoredDay(
 		DateOnly date, LiveWatchProposal? live, SortedSet<TimeSpan> evalMinutes,
-		BacktestResult pinned, BacktestResult? unpinned, decimal strikeStep)
+		BacktestResult pinned, BacktestResult? unpinned, decimal strikeStep, double riskFreeRate)
 	{
 		var btOpen = FirstOpen(pinned);
 		var btClose = btOpen != null ? TerminalFill(pinned, btOpen) : null;
@@ -487,12 +494,18 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 			(null, null) => (VerifyVerdict.Match, "no trade either side"),
 			(null, _) => (VerifyVerdict.Mismatch, $"bt only {btOpen!.Date:HH:mm}"),
 			(_, null) => (VerifyVerdict.Mismatch, $"live only {live.TimestampEt:HH:mm}"),
-			_ => ClassifyScoredComparison(live!, btOpen!, strikeStep)
+			_ => ClassifyScoredComparison(live!, btOpen!, strikeStep, riskFreeRate)
 		};
 
-		// The pinned comparison only holds from live's entry minute on; a backtest that would have opened earlier traded a different day.
+		// The pinned comparison only holds from live's entry minute on; a backtest that would have opened earlier traded a different day,
+		// unless what it opened is the same trade as live's (a match on its own entry spot), merely minutes sooner.
 		if (early != null)
-			(verdict, detail) = (VerifyVerdict.Mismatch, $"early: bt {early.Date:HH:mm}, pinned {(verdict == VerifyVerdict.Match ? "match" : detail)}");
+		{
+			var (earlyVerdict, earlyDetail) = ClassifyScoredComparison(live!, early, strikeStep, riskFreeRate);
+			(verdict, detail) = IsPass(earlyVerdict)
+				? (earlyVerdict, JoinNote($"early bt {early.Date:HH:mm}", earlyDetail))
+				: (VerifyVerdict.Mismatch, $"early: bt {early.Date:HH:mm} {(earlyDetail == "" ? "" : $"({earlyDetail})")}, pinned {(IsPass(verdict) ? "match" : detail)}");
+		}
 
 		return new VerifyRow(date, null, live, btOpen, btClose, verdict, detail, null, early);
 	}
@@ -527,6 +540,14 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 	}
 
 	private static DateTime MaxDate(DateTime a, DateTime b) => a > b ? a : b;
+
+	/// <summary>The latest recorded risk-free rate on or before <paramref name="day"/>, else the default rate.</summary>
+	private static double RateOn(IReadOnlyList<(DateTime Date, double Rate)> rateHistory, DateTime day) =>
+		rateHistory.Where(r => r.Date.Date <= day).Select(r => (double?)r.Rate).LastOrDefault() ?? Pricing.OptionMath.RiskFreeRate;
+
+	internal static bool IsPass(VerifyVerdict verdict) => verdict is VerifyVerdict.Match or VerifyVerdict.SpotShift;
+
+	private static string JoinNote(string a, string b) => a == "" ? b : b == "" ? a : $"{a} · {b}";
 
 	/// <summary>The latest session in [<paramref name="from"/>, <paramref name="to"/>] with quotes in the store — how far a pick can be followed.</summary>
 	private static DateTime LastQuotedSession(QuoteStoreCache store, string ticker, DateTime from, DateTime to)
@@ -698,9 +719,11 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 		return null;
 	}
 
-	/// <summary>The verdict and a short note naming the divergence (empty for a match). Score and spot deltas are not in the note: the
-	/// <c>--detail</c> ledger shows them in their own columns.</summary>
-	internal static (VerifyVerdict Verdict, string Note) ClassifyScoredComparison(LiveWatchProposal live, BacktestFill btOpen, decimal strikeStep)
+	/// <summary>The verdict and a short note naming the divergence (empty for an identical-legs match). Different legs whose P&L curves
+	/// agree within <see cref="CurveMatchTolerance"/> are the same trade: a <see cref="VerifyVerdict.SpotShift"/> when the strikes moved
+	/// with the entry-spot gap, else a <see cref="VerifyVerdict.Match"/>. Score and spot deltas are not in the note: the <c>--detail</c>
+	/// ledger shows them in their own columns.</summary>
+	internal static (VerifyVerdict Verdict, string Note) ClassifyScoredComparison(LiveWatchProposal live, BacktestFill btOpen, decimal strikeStep, double riskFreeRate)
 	{
 		if (!string.Equals(live.Structure, btOpen.StrategyKind, StringComparison.OrdinalIgnoreCase))
 			return (VerifyVerdict.Mismatch, $"bt {btOpen.StrategyKind}");
@@ -711,6 +734,24 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 		var step = strikeStep > 0m ? strikeStep : 1m;
 		var liveLegs = live.Legs.Select(l => (l.Action, l.Symbol)).ToList();
 		var btLegs = btOpen.Legs.Select(l => (Action: l.Side == Side.Buy ? "buy" : "sell", l.Symbol)).ToList();
+		var (verdict, note) = ClassifyLegDivergence(live, btOpen, liveLegs, btLegs, step);
+
+		if (CurveGap(live, btOpen, riskFreeRate) is not { } gap)
+			return (verdict, note);
+		var curveNote = $"curve Δ {gap * 100:F0}%";
+		if (gap > CurveMatchTolerance)
+			return (verdict, JoinNote(note, curveNote));
+		var spotDelta = btOpen.Spot - live.Spot;
+		if (verdict == VerifyVerdict.StrikeShift && IsSpotDriven(ParsePaired(liveLegs), ParsePaired(btLegs), spotDelta, step))
+			return (VerifyVerdict.SpotShift, JoinNote($"spot {spotDelta:+0.00;-0.00} → {note}", curveNote));
+		return (VerifyVerdict.Match, JoinNote(note, curveNote));
+	}
+
+	/// <summary>The strict leg-level verdict for two different leg sets of the same structure: a named score tie, an expiry mismatch, a
+	/// leg flip, or a strike shift.</summary>
+	private static (VerifyVerdict Verdict, string Note) ClassifyLegDivergence(
+		LiveWatchProposal live, BacktestFill btOpen, List<(string Action, string Symbol)> liveLegs, List<(string Action, string Symbol)> btLegs, decimal step)
+	{
 		var liveSkeleton = SkeletonOf(liveLegs);
 		var btSkeleton = SkeletonOf(btLegs);
 		var tie = ClassifyTie(liveSkeleton, btSkeleton, live.Spot > 0m ? live.Spot : btOpen.Spot, step, ScoresTie(live.FinalScore, btOpen.FinalScore));
@@ -721,17 +762,50 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 			return (VerifyVerdict.Mismatch, "expiries differ");
 
 		// Same expiries. When every paired leg keeps its action, expiry and call/put, only strikes moved: a strike shift, not a
-		// leg flip (a flip changes a leg's type or side), and not a match either — the two trades sit at different strikes.
+		// leg flip (a flip changes a leg's type or side).
 		var liveParsed = ParsePaired(liveLegs);
 		var btParsed = ParsePaired(btLegs);
 		if (!SameLegShape(liveParsed, btParsed))
 			return (VerifyVerdict.LegFlip, !liveSkeleton.Types.Overlaps(btSkeleton.Types) ? $"{TypeName(liveSkeleton.Types)}→{TypeName(btSkeleton.Types)}" : "side flip");
 
-		var shifts = liveParsed.Zip(btParsed, (a, b) => (a.Action, Shift: b.Opt.Strike - a.Opt.Strike)).ToList();
+		var shifts = StrikeShifts(liveParsed, btParsed);
 		return (VerifyVerdict.StrikeShift, shifts.Select(s => s.Shift).Distinct().Count() == 1
 			? $"strike {shifts[0].Shift:+0.##;-0.##;0}"
 			: string.Join(", ", shifts.Select(s => $"{s.Action} {s.Shift:+0.##;-0.##;0}")));
 	}
+
+	private static List<(string Action, decimal Shift)> StrikeShifts(List<(string Action, OptionParsed Opt)> live, List<(string Action, OptionParsed Opt)> bt) =>
+		live.Zip(bt, (a, b) => (a.Action, Shift: b.Opt.Strike - a.Opt.Strike)).ToList();
+
+	/// <summary>Every strike moved in the direction of <paramref name="spotDelta"/> (or stayed), at least one moved, and none moved further
+	/// than the spot gap rounded up to the strike grid. Legs must already pair leg-for-leg (<see cref="SameLegShape"/>).</summary>
+	internal static bool IsSpotDriven(List<(string Action, OptionParsed Opt)> live, List<(string Action, OptionParsed Opt)> bt, decimal spotDelta, decimal step)
+	{
+		var shifts = StrikeShifts(live, bt).Select(s => s.Shift).ToList();
+		var bound = Math.Ceiling(Math.Abs(spotDelta) / step) * step;
+		return spotDelta != 0m && shifts.Any(s => s != 0m) && shifts.All(s => s == 0m || (Math.Sign(s) == Math.Sign(spotDelta) && Math.Abs(s) <= bound));
+	}
+
+	/// <summary>The largest gap between the two picks' P&L-per-share curves (<see cref="PayoffCurve"/>, each from its own entry spot and
+	/// instant, to the earliest expiry of either pick), as a fraction of the larger |P&L| either curve reaches on the grid. The grid spans
+	/// the live pick's rep IV move to that horizon. Null when a leg price, a spot or the rep IV is missing.</summary>
+	internal static double? CurveGap(LiveWatchProposal live, BacktestFill btOpen, double riskFreeRate)
+	{
+		var liveLegs = live.Legs.Select(l => ToCurveLeg(l.Action, l.Symbol, l.PricePerShare)).ToList();
+		var btLegs = btOpen.Legs.Select(l => ToCurveLeg(l.Side == Side.Buy ? "buy" : "sell", l.Symbol, l.PricePerShare)).ToList();
+		if (liveLegs.Any(l => l == null) || btLegs.Any(l => l == null) || live.Spot <= 0m || btOpen.Spot <= 0m || (live.RepIv ?? btOpen.RepIv) is not { } repIv)
+			return null;
+
+		var horizon = liveLegs.Concat(btLegs).Min(l => PayoffCurve.ExpiryClose(l!.Opt));
+		var moves = PayoffCurve.MoveGrid((double)repIv, Pricing.MarketClock.Between(Pricing.ClockWeights.Calendar, live.TimestampEt, horizon).CalendarYears);
+		var liveCurve = PayoffCurve.PnlAt(liveLegs!, live.Spot, live.TimestampEt, horizon, moves, riskFreeRate);
+		var btCurve = PayoffCurve.PnlAt(btLegs!, btOpen.Spot, btOpen.Date, horizon, moves, riskFreeRate);
+		var scale = liveCurve.Concat(btCurve).Max(Math.Abs);
+		return scale > 0.0 ? liveCurve.Zip(btCurve, (a, b) => Math.Abs(a - b)).Max() / scale : null;
+	}
+
+	private static CurveLeg? ToCurveLeg(string action, string symbol, decimal? price) =>
+		ParsingHelpers.ParseOptionSymbol(symbol) is { } opt && price is { } p ? new CurveLeg(action.Equals("sell", StringComparison.OrdinalIgnoreCase) ? -1 : 1, opt, p) : null;
 
 	private static string TypeName(IReadOnlySet<string> types) => types.Count != 1 ? "mixed" : types.Contains("C") ? "call" : "put";
 

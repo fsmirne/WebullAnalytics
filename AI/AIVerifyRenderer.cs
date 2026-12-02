@@ -87,9 +87,10 @@ internal static class AIVerifyRenderer
 		table.AddRow("Window", $"{since:yyyy-MM-dd} → {until:yyyy-MM-dd} ({rows.Count} check{(rows.Count == 1 ? "" : "s")})");
 		table.AddRow("Picks followed through", $"{followThrough:yyyy-MM-dd} (1 lot each)");
 
-		var matches = CountVerdicts(rows, VerifyVerdict.Match);
+		var spotShifts = CountVerdicts(rows, VerifyVerdict.SpotShift);
+		var matches = CountVerdicts(rows, VerifyVerdict.Match) + spotShifts;
 		var noData = CountVerdicts(rows, VerifyVerdict.NoBackfill);
-		table.AddRow("Verdicts", $"[green]{matches} match[/] · [cyan]{CountVerdicts(rows, VerifyVerdict.NearTie, VerifyVerdict.CadenceOffset)} tie[/] · [yellow]{CountVerdicts(rows, VerifyVerdict.StrikeShift)} shift[/] · [yellow]{CountVerdicts(rows, VerifyVerdict.LegFlip)} flip[/] · [red]{CountVerdicts(rows, VerifyVerdict.Mismatch)} mismatch[/]{(noData > 0 ? $" · [dim]{noData} no data[/]" : "")}");
+		table.AddRow("Verdicts", $"[green]{matches - spotShifts} match[/] · [green]{spotShifts} spot shift[/] · [cyan]{CountVerdicts(rows, VerifyVerdict.NearTie, VerifyVerdict.CadenceOffset)} tie[/] · [yellow]{CountVerdicts(rows, VerifyVerdict.StrikeShift)} shift[/] · [yellow]{CountVerdicts(rows, VerifyVerdict.LegFlip)} flip[/] · [red]{CountVerdicts(rows, VerifyVerdict.Mismatch)} mismatch[/]{(noData > 0 ? $" · [dim]{noData} no data[/]" : "")}");
 		var checkable = rows.Count - noData;
 		table.AddRow("Match rate", checkable > 0 ? $"{matches} / {checkable} ({matches * 100m / checkable:F0}%)" : "—");
 
@@ -247,6 +248,7 @@ internal static class AIVerifyRenderer
 	private static string Verdict(VerifyVerdict verdict) => verdict switch
 	{
 		VerifyVerdict.Match => "[green]MATCH[/]",
+		VerifyVerdict.SpotShift => "[green]SPOT[/]",
 		VerifyVerdict.NearTie => "[cyan]TIE[/]",
 		VerifyVerdict.CadenceOffset => "[cyan]CADENCE[/]",
 		VerifyVerdict.StrikeShift => "[yellow]SHIFT[/]",
