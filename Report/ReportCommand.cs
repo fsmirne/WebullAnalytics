@@ -300,7 +300,7 @@ class ReportCommand : AsyncCommand<ReportSettings>
 	internal static void PinEvaluation(DateTime instantEt)
 	{
 		EvaluationDate.Set(instantEt);
-		Console.WriteLine($"Evaluating as of {instantEt:yyyy-MM-dd HH:mm} ET.");
+		Console.WriteLine($"Evaluating as of {instantEt.ToString(instantEt.Second == 0 ? "yyyy-MM-dd HH:mm" : "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)} ET.");
 	}
 
 	internal static (List<Trade> trades, Dictionary<(DateTime, Side, int), decimal>? feeLookup, int errorCode) LoadTrades(ReportSettings settings)

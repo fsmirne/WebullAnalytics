@@ -87,10 +87,11 @@ internal static class FillTimeMarket
 		return (new Snapshot(instant, quotes, spot, high, low, $"{bookSource} ({quotes.Count} contracts across {legExpiries.Count + extraExpiries.Count - chainMisses.Count} expiries)", chainMisses), null);
 	}
 
-	/// <summary>A stored or ThetaData book as a quote: its bid/ask and mid, the day's open interest, and no IV (every consumer solves it from
-	/// the book at the instant it was struck; a vendor IV struck at another time has no business pricing it).</summary>
+	/// <summary>A stored or ThetaData book as a quote: its bid/ask, the day's open interest, no last trade (an NBBO book has none, and its mid
+	/// shown as "Last" reads as a print that never happened), and no IV (every consumer solves it from the book at the instant it was struck; a
+	/// vendor IV struck at another time has no business pricing it).</summary>
 	internal static OptionContractQuote ToQuote(string symbol, QuoteStoreCache.QuoteAt book, long? openInterest) =>
-		new(symbol, LastPrice: book.Mid, Bid: book.Bid, Ask: book.Ask, Change: null, PercentChange: null, Volume: null, OpenInterest: openInterest, ImpliedVolatility: null, HistoricalVolatility: null, BidSize: book.BidSize, AskSize: book.AskSize);
+		new(symbol, LastPrice: null, Bid: book.Bid, Ask: book.Ask, Change: null, PercentChange: null, Volume: null, OpenInterest: openInterest, ImpliedVolatility: null, HistoricalVolatility: null, BidSize: book.BidSize, AskSize: book.AskSize);
 
 	/// <summary>Every leg's book at the first of <paramref name="boundaries"/> that has one for all of them: the quote store first, else
 	/// ThetaData when a login is configured. Null with why when no source covers every leg — never a substitute price.</summary>
