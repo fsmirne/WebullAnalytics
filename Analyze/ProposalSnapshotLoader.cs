@@ -28,6 +28,12 @@ internal sealed class ProposalSnapshot
 	public RiskDiagnostic? Diagnostic { get; private init; }
 	public string SourcePath { get; private init; } = "";
 	public int LineNumber { get; private init; }
+	/// <summary>The record's <c>type</c> (open | management) and <c>mode</c> (watch | scan | once; null on lines that predate it).</summary>
+	public string Type { get; private init; } = "open";
+	public string? Mode { get; private init; }
+	public int? Rank { get; private init; }
+	/// <summary>How the line was chosen when it wasn't named by number, e.g. "#1 of 251 management proposals on 2026-12-03".</summary>
+	public string? Selection { get; private init; }
 
 	private IReadOnlyDictionary<string, RiskDiagnosticLegQuote> _legQuotes = new Dictionary<string, RiskDiagnosticLegQuote>(StringComparer.OrdinalIgnoreCase);
 
@@ -40,24 +46,49 @@ internal sealed class ProposalSnapshot
 		return q.Bid ?? q.Ask ?? 0m;
 	}
 
-	/// <summary>Loads and parses one proposal line. <paramref name="spec"/> is <c>FILE[:LINE]</c>: FILE is a
-	/// path, a bare <c>ai-proposals.*.jsonl</c> filename resolved under <c>data/</c>, or the <c>TICKER.strategy</c>
-	/// shorthand; LINE is a 1-based line number, defaulting to the last line. Returns a clean error string
+	/// <summary>The one-line "which record is this" header every --proposal consumer prints.</summary>
+	public string Describe()
+	{
+		var what = string.Join(" ", new[] { Mode, Type, Rank is { } r ? $"rank {r}" : null }.Where(x => x != null));
+		return $"{Path.GetFileName(SourcePath)} line {LineNumber}, emitted {AsOf:yyyy-MM-dd HH:mm:ss} ({what}){(Selection != null ? $", {Selection}" : "")}";
+	}
+
+	/// <summary>--proposal's format, shared by every command that takes it.</summary>
+	internal const string SpecHelp = "Format: FILE[[:LINE]] or FILE@DATE[[#N]]. FILE is a path, a data/ filename (ai-proposals.SPY.0DTE.jsonl), or the TICKER.strategy shorthand (SPY.0DTE). LINE is a 1-based file line. DATE is today or YYYY-MM-DD (ET) and N the 1-based proposal of that day, negative from the end (-1 = the day's last), default 1. Bare FILE is the file's last proposal.";
+
+	internal const string KindHelp = "With --proposal, count only proposals of this kind: open|management (record type) or watch|scan (the mode that wrote it). Applies to FILE@DATE[[#N]] and bare FILE; not to FILE:LINE, which names one record.";
+
+	private static readonly string[] Kinds = ["open", "management", "watch", "scan"];
+
+	/// <summary>Validates --kind against --proposal. Null when valid.</summary>
+	internal static string? ValidateKind(string? proposal, string? kind)
+	{
+		if (kind == null) return null;
+		if (proposal == null) return "--kind needs --proposal";
+		if (!Kinds.Contains(kind, StringComparer.OrdinalIgnoreCase)) return $"--kind: must be open|management|watch|scan, got '{kind}'";
+		if (TrySplitLine(proposal.Trim(), out _, out _)) return "--kind doesn't apply to FILE:LINE, which names one record";
+		return null;
+	}
+
+	private sealed record ProposalHeader(int Line, string Type, string? Mode, DateTime DayEt);
+
+	/// <summary>Loads and parses one proposal line. <paramref name="spec"/> is <see cref="SpecHelp"/>'s format; <paramref name="kind"/>
+	/// (open | management | watch | scan) narrows which proposals FILE@DATE#N and bare FILE count. Returns a clean error string
 	/// (never throws) so callers can surface it and exit.</summary>
-	public static (ProposalSnapshot? Snapshot, string? Error) TryLoad(string spec)
+	public static (ProposalSnapshot? Snapshot, string? Error) TryLoad(string spec, string? kind = null)
 	{
 		if (string.IsNullOrWhiteSpace(spec)) return (null, "--proposal: empty spec");
 		var raw = spec.Trim();
 
-		// Split a trailing ":<line>" only when the suffix is a positive integer, so Windows drive letters and
-		// filenames with colons stay intact.
 		var file = raw;
 		var lineNumber = -1;
-		var colon = raw.LastIndexOf(':');
-		if (colon > 0 && int.TryParse(raw[(colon + 1)..], NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedLine) && parsedLine > 0)
+		DateTime? day = null;
+		var nth = 1;
+		if (TrySplitLine(raw, out var lineFile, out var parsedLine)) { file = lineFile; lineNumber = parsedLine; }
+		else if (TrySplitDay(raw, out var dayFile, out var selector))
 		{
-			file = raw[..colon];
-			lineNumber = parsedLine;
+			if (ParseDaySelector(selector) is not { } parsed) return (null, $"--proposal: '@{selector}' is not DATE[#N] (DATE today or YYYY-MM-DD, N a nonzero integer)");
+			(file, day, nth) = (dayFile, parsed.Day, parsed.Nth);
 		}
 
 		var resolved = ResolveFile(file);
@@ -68,42 +99,104 @@ internal sealed class ProposalSnapshot
 		try { lines = WebullAnalytics.IO.SharedFileReader.ReadAllLines(resolved); }
 		catch (Exception ex) { return (null, $"--proposal: failed to read '{resolved}': {ex.Message}"); }
 
-		string? lineText;
 		int chosenLine;
+		string? selection = null;
 		if (lineNumber > 0)
 		{
 			if (lineNumber > lines.Length) return (null, $"--proposal: line {lineNumber} is out of range ({resolved} has {lines.Length} lines)");
-			lineText = lines[lineNumber - 1];
 			chosenLine = lineNumber;
 		}
 		else
 		{
-			chosenLine = -1;
-			lineText = null;
-			// Default = the last PROPOSAL record: watch interleaves type:"tick" heartbeats and type:"autoexec" outcomes, so the literal last line is rarely a proposal.
-			for (var i = lines.Length - 1; i >= 0; i--)
-				if (IsProposalLine(lines[i])) { lineText = lines[i]; chosenLine = i + 1; break; }
-			if (lineText == null) return (null, $"--proposal: '{resolved}' has no open or management proposal lines");
+			// watch interleaves type:"tick" heartbeats and type:"autoexec" outcomes, so only open/management records count. A line the
+			// watch is still writing doesn't parse and is skipped, so a running watch yields its last complete proposal.
+			var kindLabel = kind != null ? $"{kind.ToLowerInvariant()} " : "";
+			var matches = ReadHeaders(lines).Where(h => MatchesKind(h, kind) && (day == null || h.DayEt == day)).ToList();
+			if (day == null)
+			{
+				if (matches.Count == 0) return (null, $"--proposal: '{resolved}' has no {kindLabel}proposal lines");
+				chosenLine = matches[^1].Line;
+				if (kind != null) selection = $"last {kindLabel}proposal";
+			}
+			else
+			{
+				if (matches.Count == 0) return (null, $"--proposal: no {kindLabel}proposals on {day:yyyy-MM-dd} in {Path.GetFileName(resolved)}");
+				var index = nth > 0 ? nth - 1 : matches.Count + nth;
+				if (index < 0 || index >= matches.Count) return (null, $"--proposal: #{nth} is out of range: {matches.Count} {kindLabel}proposal(s) on {day:yyyy-MM-dd} in {Path.GetFileName(resolved)}");
+				chosenLine = matches[index].Line;
+				selection = $"#{index + 1} of {matches.Count} {kindLabel}proposals on {day:yyyy-MM-dd}";
+			}
 		}
 
+		var lineText = lines[chosenLine - 1];
 		if (string.IsNullOrWhiteSpace(lineText)) return (null, $"--proposal: line {chosenLine} of '{resolved}' is empty");
 
-		try { return (Parse(lineText, resolved, chosenLine), null); }
+		try { return (Parse(lineText, resolved, chosenLine, selection), null); }
 		catch (Exception ex) { return (null, $"--proposal: line {chosenLine} of '{resolved}' is not a valid proposal: {ex.Message}"); }
 	}
 
-	/// <summary>True for an <c>open</c> / <c>management</c> record (or a legacy line with no <c>type</c>, which predates the field and is always an open). Unparseable lines are skipped.</summary>
-	internal static bool IsProposalLine(string line)
+	/// <summary>Splits a trailing ":LINE" only when the suffix is a positive integer, so Windows drive letters and filenames with colons stay intact.</summary>
+	private static bool TrySplitLine(string raw, out string file, out int line)
 	{
-		if (string.IsNullOrWhiteSpace(line)) return false;
+		(file, line) = (raw, -1);
+		var colon = raw.LastIndexOf(':');
+		if (colon <= 0 || !int.TryParse(raw[(colon + 1)..], NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) || parsed <= 0) return false;
+		(file, line) = (raw[..colon], parsed);
+		return true;
+	}
+
+	/// <summary>Splits "FILE@SELECTOR" at the last '@' when the selector carries no path separator or dot, so a path or filename containing '@' stays a file.</summary>
+	private static bool TrySplitDay(string raw, out string file, out string selector)
+	{
+		(file, selector) = (raw, "");
+		var at = raw.LastIndexOf('@');
+		if (at <= 0 || raw[(at + 1)..].IndexOfAny(['/', '\\', '.']) >= 0) return false;
+		(file, selector) = (raw[..at], raw[(at + 1)..]);
+		return true;
+	}
+
+	/// <summary>Parses DATE[#N]: DATE is <c>today</c> (ET) or YYYY-MM-DD; N a nonzero integer, default 1. Null when malformed.</summary>
+	internal static (DateTime Day, int Nth)? ParseDaySelector(string selector)
+	{
+		var hash = selector.IndexOf('#');
+		var dateText = hash < 0 ? selector : selector[..hash];
+		var nth = 1;
+		if (hash >= 0 && (!int.TryParse(selector[(hash + 1)..], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out nth) || nth == 0)) return null;
+		if (dateText.Equals("today", StringComparison.OrdinalIgnoreCase)) return (MarketTime.TodayEt(), nth);
+		return DateTime.TryParseExact(dateText, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day) ? (day, nth) : null;
+	}
+
+	private static bool MatchesKind(ProposalHeader h, string? kind) => kind?.ToLowerInvariant() switch
+	{
+		null => true,
+		"open" or "management" => h.Type.Equals(kind, StringComparison.OrdinalIgnoreCase),
+		_ => string.Equals(h.Mode, kind, StringComparison.OrdinalIgnoreCase),
+	};
+
+	/// <summary>The open/management records of a proposal log, in file order, with their ET day. Unparseable lines are skipped.</summary>
+	private static IEnumerable<ProposalHeader> ReadHeaders(string[] lines)
+	{
+		for (var i = 0; i < lines.Length; i++)
+			if (TryReadHeader(lines[i], i + 1) is { } h) yield return h;
+	}
+
+	private static ProposalHeader? TryReadHeader(string line, int lineNumber)
+	{
+		if (string.IsNullOrWhiteSpace(line)) return null;
 		try
 		{
 			using var doc = JsonDocument.Parse(line);
-			var type = Str(doc.RootElement, "type") ?? "open";
-			return type.Equals("open", StringComparison.OrdinalIgnoreCase) || type.Equals("management", StringComparison.OrdinalIgnoreCase);
+			var root = doc.RootElement;
+			var type = Str(root, "type") ?? "open";
+			if (!type.Equals("open", StringComparison.OrdinalIgnoreCase) && !type.Equals("management", StringComparison.OrdinalIgnoreCase)) return null;
+			var dayEt = DateTimeOffset.TryParse(Str(root, "ts"), CultureInfo.InvariantCulture, DateTimeStyles.None, out var ts) ? MarketTime.ToEt(ts).Date : default;
+			return new ProposalHeader(lineNumber, type.ToLowerInvariant(), Str(root, "mode")?.ToLowerInvariant(), dayEt);
 		}
-		catch (JsonException) { return false; }
+		catch (JsonException) { return null; }
 	}
+
+	/// <summary>True for an <c>open</c> / <c>management</c> record (or a legacy line with no <c>type</c>, which predates the field and is always an open). Unparseable lines are skipped.</summary>
+	internal static bool IsProposalLine(string line) => TryReadHeader(line, 0) != null;
 
 	private static string? ResolveFile(string file)
 	{
@@ -117,7 +210,7 @@ internal sealed class ProposalSnapshot
 		return candidates.FirstOrDefault(File.Exists);
 	}
 
-	private static ProposalSnapshot Parse(string lineText, string sourcePath, int lineNumber)
+	private static ProposalSnapshot Parse(string lineText, string sourcePath, int lineNumber, string? selection)
 	{
 		using var doc = JsonDocument.Parse(lineText);
 		var root = doc.RootElement;
@@ -163,6 +256,10 @@ internal sealed class ProposalSnapshot
 			Diagnostic = diagnostic,
 			SourcePath = sourcePath,
 			LineNumber = lineNumber,
+			Type = type.ToLowerInvariant(),
+			Mode = Str(root, "mode")?.ToLowerInvariant(),
+			Rank = IntN(root, "rank"),
+			Selection = selection,
 			_legQuotes = legQuotes,
 		};
 	}

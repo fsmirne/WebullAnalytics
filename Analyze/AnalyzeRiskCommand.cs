@@ -23,8 +23,12 @@ internal sealed class AnalyzeRiskSettings : AnalyzeBaseSettings
 	public string Spec { get; set; } = "";
 
 	[CommandOption("--proposal")]
-	[Description("Render the risk diagnostic from a stored proposal snapshot instead of live quotes. Format: FILE[[:LINE]] where FILE is a path, a data/ filename (ai-proposals.SPY.0DTE.jsonl), or the TICKER.strategy shorthand (SPY.0DTE); LINE is a 1-based line number, defaulting to the last line.")]
+	[Description("Render the risk diagnostic from a stored proposal snapshot instead of live quotes. " + ProposalSnapshot.SpecHelp)]
 	public string? Proposal { get; set; }
+
+	[CommandOption("--kind")]
+	[Description(ProposalSnapshot.KindHelp)]
+	public string? Kind { get; set; }
 
 	[CommandOption("--fill [N]")]
 	[Description("Risk diagnostic of one of your recent OPENING fills (Webull order history, last 30 days, opener-placed or manual), your actual per-leg fill prices as the cost basis, as it stood AT THE FILL by default: the market at that instant (stored minute NBBO from quotes.db, minute-bar spot, as-of trend/regime). --date now evaluates the fill against the live market instead, --date YYYY-MM-DD[THH:MM] at that instant. When quotes.db doesn't cover the legs at that minute (today's fills until the evening backfill; un-backfilled roots/strikes, e.g. manual trades on any ticker) the same NBBO is fetched from ThetaData if a ThetaData login is configured; refuses when no source has it. Bare --fill picks interactively; N is the 1-based position in that list, newest first (not a file line).")]
@@ -58,6 +62,8 @@ internal sealed class AnalyzeRiskSettings : AnalyzeBaseSettings
 			return ValidationResult.Error("pass only one of <spec>, --proposal or --fill");
 		if (sources == 0)
 			return ValidationResult.Error("provide <spec>, --proposal or --fill");
+		if (ProposalSnapshot.ValidateKind(Proposal, Kind) is { } kindError)
+			return ValidationResult.Error(kindError);
 		if (Proposal != null)
 			return ValidationResult.Success();
 		if (Fill?.IsSet == true && Fill.Value < 0)
@@ -373,7 +379,7 @@ internal sealed class AnalyzeRiskCommand : AsyncCommand<AnalyzeRiskSettings>
 	/// greeks, opener score and rule hits from when the proposal was scored.</summary>
 	private static int RenderFromProposal(AnalyzeRiskSettings settings)
 	{
-		var (snap, error) = ProposalSnapshot.TryLoad(settings.Proposal!);
+		var (snap, error) = ProposalSnapshot.TryLoad(settings.Proposal!, settings.Kind);
 		if (snap == null) { Console.Error.WriteLine($"Error: {error}"); return 1; }
 		if (snap.Diagnostic == null) { Console.Error.WriteLine($"Error: proposal line {snap.LineNumber} of '{snap.SourcePath}' has no diagnostic block to render."); return 1; }
 
@@ -396,7 +402,7 @@ internal sealed class AnalyzeRiskCommand : AsyncCommand<AnalyzeRiskSettings>
 				distinctStrikes: positionLegs.Select(l => l.Parsed.Strike).Distinct().Count(),
 				distinctCallPut: positionLegs.Select(l => l.Parsed.CallPut).Distinct().Count());
 
-		AnsiConsole.MarkupLine($"[dim]Proposal snapshot: {Markup.Escape(Path.GetFileName(snap.SourcePath))} line {snap.LineNumber}, emitted {snap.AsOf:yyyy-MM-dd HH:mm:ss}[/]");
+		AnsiConsole.MarkupLine($"[dim]Proposal snapshot: {Markup.Escape(snap.Describe())}[/]");
 		if (settings.OutputFormat.Equals("text", StringComparison.OrdinalIgnoreCase))
 		{
 			var stringWriter = new StringWriter();

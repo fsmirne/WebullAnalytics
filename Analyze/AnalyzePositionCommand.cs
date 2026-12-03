@@ -28,8 +28,12 @@ internal sealed class AnalyzePositionSettings : AnalyzeIvOverrideSettings
 	public string Spec { get; set; } = "";
 
 	[CommandOption("--proposal")]
-	[Description("Render the position diagnostic and management scenarios from a stored proposal snapshot instead of live quotes. Format: FILE[[:LINE]] where FILE is a path, a data/ filename (ai-proposals.SPY.0DTE.jsonl), or the TICKER.strategy shorthand (SPY.0DTE); LINE is a 1-based line number, defaulting to the last line.")]
+	[Description("Render the position diagnostic and management scenarios from a stored proposal snapshot instead of live quotes. " + ProposalSnapshot.SpecHelp)]
 	public string? Proposal { get; set; }
+
+	[CommandOption("--kind")]
+	[Description(ProposalSnapshot.KindHelp)]
+	public string? Kind { get; set; }
 
 	[CommandOption("--fill [N]")]
 	[Description("Analyze one of your recent OPENING fills (Webull order history, last 30 days, any ticker), its per-leg fill prices as the cost basis, whether or not it is still held, at --date: the live market now by default, --date fill for the market at the fill itself. Bare --fill picks interactively; N is the 1-based position in that list, newest first (not a file line).")]
@@ -129,6 +133,8 @@ internal sealed class AnalyzePositionSettings : AnalyzeIvOverrideSettings
 
 		if ((string.IsNullOrEmpty(Spec) ? 0 : 1) + (Proposal != null ? 1 : 0) + (Fill?.IsSet == true ? 1 : 0) > 1)
 			return ValidationResult.Error("pass only one of <spec>, --proposal or --fill");
+		if (ProposalSnapshot.ValidateKind(Proposal, Kind) is { } kindError)
+			return ValidationResult.Error(kindError);
 		if (Fill?.IsSet == true && Fill.Value < 0)
 			return ValidationResult.Error($"--fill: N must be ≥ 1, got {Fill.Value}");
 
@@ -486,12 +492,12 @@ internal sealed class AnalyzePositionCommand : AsyncCommand<AnalyzePositionSetti
 	/// error printed) when the snapshot can't be loaded.</summary>
 	private static bool TryLoadProposalSpec(AnalyzePositionSettings settings)
 	{
-		var (snap, error) = ProposalSnapshot.TryLoad(settings.Proposal!);
+		var (snap, error) = ProposalSnapshot.TryLoad(settings.Proposal!, settings.Kind);
 		if (snap == null) { Console.Error.WriteLine($"Error: {error}"); return false; }
 
 		settings.Spec = string.Join(",", snap.Legs.Select(l => $"{(l.Action == LegAction.Buy ? "buy" : "sell")}:{l.Symbol}:{l.Qty}@{snap.CostBasis(l.Symbol).ToString(CultureInfo.InvariantCulture)}"));
 
-		Console.WriteLine($"Proposal snapshot: {Path.GetFileName(snap.SourcePath)} line {snap.LineNumber}, emitted {snap.AsOf:yyyy-MM-dd HH:mm:ss} — evaluating against the live market now.");
+		Console.WriteLine($"Proposal snapshot: {snap.Describe()} — evaluating against the live market now.");
 		return true;
 	}
 
