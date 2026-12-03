@@ -27,7 +27,7 @@ internal sealed class AnalyzeTradeSettings : GridSettings
 	public string Spec { get; set; } = "";
 
 	[CommandOption("--proposal")]
-	[Description("Reconstruct the hypothetical trade from a stored proposal snapshot (its legs, entry mids, spot, IVs and date) instead of the <spec> argument. " + ProposalSnapshot.SpecHelp)]
+	[Description("Reconstruct the hypothetical trade from a stored proposal (its legs at the entry mids captured when it was scored) instead of the <spec> argument, evaluated at --date: the live market now by default, --date proposal for the market at the proposal's own instant. " + ProposalSnapshot.SpecHelp)]
 	public string? Proposal { get; set; }
 
 	[CommandOption("--kind")]
@@ -42,7 +42,7 @@ internal sealed class AnalyzeTradeSettings : GridSettings
 	[Description("After the panels, a table with one row per ';' group, each evaluated as if it were the only trade: net at the spec's prices and at the natural (ask/bid), margin, max profit/loss, profit/margin, break-evens, and the opener scorer's POP and EV (as `analyze risk` scores that group). The panels are unchanged.")]
 	public bool Compare { get; set; }
 
-	protected override bool FillAllowed => Fill?.IsSet == true;
+	protected override AsOfKind? SourceInstant => AsOf.SourceOf(Fill?.IsSet == true, Proposal != null);
 
 	public override ValidationResult Validate()
 	{
@@ -76,18 +76,19 @@ internal sealed class AnalyzeTradeCommand : AsyncCommand<AnalyzeTradeSettings>
 		if (appConfig != null) settings.ApplyConfig(appConfig);
 		if (settings.OutputFormat.Equals("excel", StringComparison.OrdinalIgnoreCase)) settings.OutputFormat = "console"; // a config-level report default; excel is the whole-book export
 
-		if (settings.Proposal != null && !ReconstructSpecFromProposal(settings))
-			return 1;
-
 		ReportCommand.ApplyEvaluationDate(settings);
-		var atFill = false;
+		if (settings.Proposal != null)
+		{
+			if (AnalyzeCommon.LoadProposalSpec(settings.Proposal, settings.Kind, settings.DateSpec) is not { } spec) return 1;
+			settings.Spec = spec;
+		}
 		if (settings.Fill?.IsSet == true)
 		{
 			var (spec, _, error) = await OpeningFillPicker.ResolveAtAsync(settings.Fill.Value, settings.DateSpec, cancellation);
 			if (spec == null) { Console.Error.WriteLine($"Error: {error}"); return 1; }
 			settings.Spec = spec;
-			atFill = settings.DateSpec.Kind == AsOfKind.Fill;
 		}
+		var atSourceInstant = settings.DateSpec.Kind is AsOfKind.Fill or AsOfKind.Proposal;
 
 		var trades = new List<Trade>();
 		var baseTime = EvaluationDate.IsPast ? EvaluationDate.Instant!.Value : DateTime.Now;
@@ -103,7 +104,7 @@ internal sealed class AnalyzeTradeCommand : AsyncCommand<AnalyzeTradeSettings>
 			return 0;
 		}
 
-		var (opts, optsError) = await ReportCommand.BuildAnalysisOptions(settings, positionRows, cancellation, added.Value.Quotes, added.Value.Underlyings, preloadedAsOf: added.Value.AsOf, nearestBoundary: atFill, preloadedSpotOverrides: added.Value.SpotOverrides);
+		var (opts, optsError) = await ReportCommand.BuildAnalysisOptions(settings, positionRows, cancellation, added.Value.Quotes, added.Value.Underlyings, preloadedAsOf: added.Value.AsOf, nearestBoundary: atSourceInstant, preloadedSpotOverrides: added.Value.SpotOverrides);
 		if (opts == null) { Console.Error.WriteLine($"Error: {optsError}"); return 1; }
 		var displayMode = settings.DisplayMode.ToLowerInvariant();
 		var toText = settings.OutputFormat.Equals("text", StringComparison.OrdinalIgnoreCase);
@@ -118,28 +119,24 @@ internal sealed class AnalyzeTradeCommand : AsyncCommand<AnalyzeTradeSettings>
 		if (writer != null) TextFileExporter.WriteConsoleOutputToTextFile(writer, settings.OutputPath ?? AnalyzeCommon.DefaultTextOutputName("trade"), "Trade analysis exported to");
 		return 0;
 	}
-
-	/// <summary>--proposal: rebuild the <c>&lt;spec&gt;</c> from a stored proposal snapshot — its legs at the entry
-	/// mids captured when scored (the cost basis) — then let the report pipeline value and project the trade
-	/// against the LIVE market now, not the market as it stood when the proposal was emitted. Spot, IVs and the
-	/// evaluation date are left to resolve live (explicit --spot/--iv/--date flags still win). Only
-	/// 'analyze risk --proposal' replays the frozen snapshot. Returns false (error printed) when it can't load.</summary>
-	private static bool ReconstructSpecFromProposal(AnalyzeTradeSettings settings)
-	{
-		var (snap, error) = ProposalSnapshot.TryLoad(settings.Proposal!, settings.Kind);
-		if (snap == null) { Console.Error.WriteLine($"Error: {error}"); return false; }
-
-		settings.Spec = string.Join(",", snap.Legs.Select(l => $"{(l.Action == LegAction.Buy ? "buy" : "sell")}:{l.Symbol}:{l.Qty}@{snap.CostBasis(l.Symbol).ToString(CultureInfo.InvariantCulture)}"));
-
-		Console.WriteLine($"Proposal snapshot: {snap.Describe()} — evaluating against the live market now.");
-		return true;
-	}
 }
 
 // --- Shared helpers (ported from old AnalyzeCommand) -------------------------
 
 internal static class AnalyzeCommon
 {
+	/// <summary>trade/position --proposal: the stored proposal's legs as a <c>&lt;spec&gt;</c> at the entry mids captured when it was scored
+	/// (the cost basis), which the caller values and projects at --date: the live market now by default, <c>--date proposal</c> the market at
+	/// the proposal's own instant (pinned here). Only 'analyze risk --proposal' replays the frozen snapshot. Null (error printed) when it can't load.</summary>
+	internal static string? LoadProposalSpec(string proposal, string? kind, AsOf date)
+	{
+		var (snap, error) = ProposalSnapshot.TryLoad(proposal, kind);
+		if (snap == null) { Console.Error.WriteLine($"Error: {error}"); return null; }
+		Console.WriteLine($"Proposal snapshot: {snap.Describe()}{(date.Kind == AsOfKind.Now ? " — evaluating against the live market now." : "")}");
+		if (date.Kind == AsOfKind.Proposal) ReportCommand.PinEvaluation(snap.AsOf);
+		return snap.ToSpec();
+	}
+
 	/// <summary>Wraps the leg list, cost-basis line, per-leg detail, and risk diagnostic into a single
 	/// outer panel — same shape `wa ai scan` uses for proposals, so analyze-position and analyze-risk
 	/// match the rest of the AI surface visually. Pass <paramref name="ascii"/>=true with a file-backed

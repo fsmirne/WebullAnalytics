@@ -28,7 +28,7 @@ internal sealed class AnalyzePositionSettings : AnalyzeIvOverrideSettings
 	public string Spec { get; set; } = "";
 
 	[CommandOption("--proposal")]
-	[Description("Render the position diagnostic and management scenarios from a stored proposal snapshot instead of live quotes. " + ProposalSnapshot.SpecHelp)]
+	[Description("Analyze a stored proposal's legs, at the entry mids captured when it was scored, at --date: the live market now by default, --date proposal for the market at the proposal's own instant. " + ProposalSnapshot.SpecHelp)]
 	public string? Proposal { get; set; }
 
 	[CommandOption("--kind")]
@@ -39,7 +39,7 @@ internal sealed class AnalyzePositionSettings : AnalyzeIvOverrideSettings
 	[Description("Analyze one of your recent OPENING fills (Webull order history, last 30 days, any ticker), its per-leg fill prices as the cost basis, whether or not it is still held, at --date: the live market now by default, --date fill for the market at the fill itself. Bare --fill picks interactively; N is the 1-based position in that list, newest first (not a file line).")]
 	public FlagValue<int>? Fill { get; set; }
 
-	protected override bool FillAllowed => Fill?.IsSet == true;
+	protected override AsOfKind? SourceInstant => AsOf.SourceOf(Fill?.IsSet == true, Proposal != null);
 
 	[CommandOption("--iv-default")]
 	[Description("Fallback implied volatility for hypothetical legs when no live quote exists. Percent, default 40.")]
@@ -188,17 +188,18 @@ internal sealed class AnalyzePositionCommand : AsyncCommand<AnalyzePositionSetti
 
 		if (settings.PinnedInstant is { } instant) ReportCommand.PinEvaluation(instant);
 
-		if (settings.Proposal != null && !TryLoadProposalSpec(settings))
-			return 1;
-
-		var atFill = false;
+		if (settings.Proposal != null)
+		{
+			if (AnalyzeCommon.LoadProposalSpec(settings.Proposal, settings.Kind, settings.DateSpec) is not { } spec) return 1;
+			settings.Spec = spec;
+		}
 		if (settings.Fill?.IsSet == true)
 		{
 			var (spec, _, error) = await OpeningFillPicker.ResolveAtAsync(settings.Fill.Value, settings.DateSpec, cancellation);
 			if (spec == null) { Console.Error.WriteLine($"Error: {error}"); return 1; }
 			settings.Spec = spec;
-			atFill = settings.DateSpec.Kind == AsOfKind.Fill;
 		}
+		var atSourceInstant = settings.DateSpec.Kind is AsOfKind.Fill or AsOfKind.Proposal;
 
 		List<PositionSnapshot> positionLegs;
 		if (string.IsNullOrEmpty(settings.Spec))
@@ -250,7 +251,7 @@ internal sealed class AnalyzePositionCommand : AsyncCommand<AnalyzePositionSetti
 		FillTimeMarket.Snapshot? asOfMarket = null;
 		if (EvaluationDate.IsPast)
 		{
-			var (market, error) = await LoadAsOfMarketAsync(ticker, positionLegs, structure, settings, atFill, cancellation);
+			var (market, error) = await LoadAsOfMarketAsync(ticker, positionLegs, structure, settings, atSourceInstant, cancellation);
 			if (market == null)
 			{
 				Console.Error.WriteLine($"Error: can't rebuild the market at {EvaluationDate.Instant:yyyy-MM-dd HH:mm} ET — {error}.");
@@ -483,22 +484,6 @@ internal sealed class AnalyzePositionCommand : AsyncCommand<AnalyzePositionSetti
 			WebullAnalytics.IO.TextFileExporter.WriteConsoleOutputToTextFile(stringWriter!, path, "Position analysis written to");
 		}
 		return 0;
-	}
-
-	/// <summary>--proposal: load a stored proposal snapshot and rebuild the <c><spec></c> — its legs at the
-	/// entry mids captured when scored — then fall through to the normal live path so the diagnostic, quotes,
-	/// spot and management scenarios all reflect how the position is behaving NOW, not when it was proposed.
-	/// Only 'analyze risk --proposal' replays the frozen snapshot diagnostic verbatim. Returns false (with an
-	/// error printed) when the snapshot can't be loaded.</summary>
-	private static bool TryLoadProposalSpec(AnalyzePositionSettings settings)
-	{
-		var (snap, error) = ProposalSnapshot.TryLoad(settings.Proposal!, settings.Kind);
-		if (snap == null) { Console.Error.WriteLine($"Error: {error}"); return false; }
-
-		settings.Spec = string.Join(",", snap.Legs.Select(l => $"{(l.Action == LegAction.Buy ? "buy" : "sell")}:{l.Symbol}:{l.Qty}@{snap.CostBasis(l.Symbol).ToString(CultureInfo.InvariantCulture)}"));
-
-		Console.WriteLine($"Proposal snapshot: {snap.Describe()} — evaluating against the live market now.");
-		return true;
 	}
 
 	internal static async Task<(decimal Cash, string AccountAlias)?> TryResolveAvailableCashAsync(string? accountFlag, CancellationToken cancellation)

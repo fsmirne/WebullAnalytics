@@ -22,6 +22,7 @@ internal sealed class ProposalSnapshot
 	public string Ticker { get; private init; } = "";
 	public string Strategy { get; private init; } = "";
 	public string StructureLabel { get; private init; } = "";
+	/// <summary>When the record was emitted, ET.</summary>
 	public DateTime AsOf { get; private init; }
 	public decimal Spot { get; private init; }
 	public IReadOnlyList<SnapshotLeg> Legs { get; private init; } = Array.Empty<SnapshotLeg>();
@@ -45,6 +46,9 @@ internal sealed class ProposalSnapshot
 		if (q.Bid.HasValue && q.Ask.HasValue) return (q.Bid.Value + q.Ask.Value) / 2m;
 		return q.Bid ?? q.Ask ?? 0m;
 	}
+
+	/// <summary>The legs as an analyze <c>&lt;spec&gt;</c> at their entry cost basis.</summary>
+	public string ToSpec() => string.Join(",", Legs.Select(l => $"{(l.Action == LegAction.Buy ? "buy" : "sell")}:{l.Symbol}:{l.Qty}@{CostBasis(l.Symbol).ToString(CultureInfo.InvariantCulture)}"));
 
 	/// <summary>The one-line "which record is this" header every --proposal consumer prints.</summary>
 	public string Describe()
@@ -236,9 +240,7 @@ internal sealed class ProposalSnapshot
 			: null;
 
 		var spot = diagnostic?.SpotAtEvaluation ?? 0m;
-		var asOf = root.TryGetProperty("ts", out var tsEl) && tsEl.ValueKind == JsonValueKind.String && DateTime.TryParse(tsEl.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var ts)
-			? ts
-			: DateTime.Now;
+		var asOf = DateTimeOffset.TryParse(Str(root, "ts"), CultureInfo.InvariantCulture, DateTimeStyles.None, out var ts) ? MarketTime.ToEt(ts).DateTime : MarketTime.NowEt();
 
 		var structureLabel = Str(root, "structure") ?? diagnostic?.StructureLabel ?? "Unknown";
 

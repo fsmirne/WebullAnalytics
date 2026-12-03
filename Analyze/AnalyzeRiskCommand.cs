@@ -34,7 +34,7 @@ internal sealed class AnalyzeRiskSettings : AnalyzeBaseSettings
 	[Description("Risk diagnostic of one of your recent OPENING fills (Webull order history, last 30 days, opener-placed or manual), your actual per-leg fill prices as the cost basis, as it stood AT THE FILL by default: the market at that instant (stored minute NBBO from quotes.db, minute-bar spot, as-of trend/regime). --date now evaluates the fill against the live market instead, --date YYYY-MM-DD[THH:MM] at that instant. When quotes.db doesn't cover the legs at that minute (today's fills until the evening backfill; un-backfilled roots/strikes, e.g. manual trades on any ticker) the same NBBO is fetched from ThetaData if a ThetaData login is configured; refuses when no source has it. Bare --fill picks interactively; N is the 1-based position in that list, newest first (not a file line).")]
 	public FlagValue<int>? Fill { get; set; }
 
-	protected override bool FillAllowed => Fill?.IsSet == true;
+	protected override AsOfKind? SourceInstant => AsOf.SourceOf(Fill?.IsSet == true, Proposal != null);
 
 	/// <summary>The evaluation instant: --date, except that a --fill without one is evaluated at the fill (risk's question is what the trade
 	/// looked like when it was opened).</summary>

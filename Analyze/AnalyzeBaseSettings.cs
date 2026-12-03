@@ -65,8 +65,8 @@ internal abstract class AnalyzeBaseSettings : CommandSettings
 	/// <summary>The instant --date pins, or null for now (and for fill, resolved once the fill is picked).</summary>
 	internal DateTime? PinnedInstant => DateSpec.Instant;
 
-	/// <summary>True for subcommands analyzing a --fill, the only place --date fill means something.</summary>
-	protected virtual bool FillAllowed => false;
+	/// <summary>The --fill / --proposal a subcommand is analyzing, the only places --date fill / proposal mean something.</summary>
+	protected virtual AsOfKind? SourceInstant => null;
 
 	/// <summary>Resolved live quote vendor: <c>--vendor</c> flag, else config.json's top-level <c>vendor</c>, else Webull.</summary>
 	internal WebullAnalytics.AI.Sources.QuoteVendor ResolvedVendor => WebullAnalytics.AI.Sources.LiveQuoteSource.ResolveVendor(Vendor);
@@ -90,7 +90,7 @@ internal abstract class AnalyzeBaseSettings : CommandSettings
 	{
 		if (SpotSessionOptions.From(Extended, Overnight).Error is { } sessionError)
 			return ValidationResult.Error(sessionError);
-		if (AsOf.Validate(Date, FillAllowed, Spot, SpotSession) is { } dateError)
+		if (AsOf.Validate(Date, SourceInstant, Spot, SpotSession) is { } dateError)
 			return ValidationResult.Error(dateError);
 
 		var format = OutputFormat.ToLowerInvariant();

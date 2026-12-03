@@ -98,8 +98,8 @@ class GridSettings : CommandSettings
 	/// <summary>The instant --date pins, or null for now (and for fill, resolved once the fill is picked).</summary>
 	internal DateTime? PinnedInstant => DateSpec.Instant;
 
-	/// <summary>True for `analyze trade --fill`, the only place --date fill means something.</summary>
-	protected virtual bool FillAllowed => false;
+	/// <summary>The --fill / --proposal a subcommand is analyzing, the only places --date fill / proposal mean something.</summary>
+	protected virtual AsOfKind? SourceInstant => null;
 
 	/// <summary>Applies config.json's `report` block defaults for any grid option not explicitly passed on the CLI.</summary>
 	internal virtual void ApplyConfig(Dictionary<string, JsonElement> cfg)
@@ -121,7 +121,7 @@ class GridSettings : CommandSettings
 	{
 		if (SpotSessionOptions.From(Extended, Overnight).Error is { } sessionError)
 			return ValidationResult.Error(sessionError);
-		if (AsOf.Validate(Date, FillAllowed, Spot, SpotSession) is { } dateError)
+		if (AsOf.Validate(Date, SourceInstant, Spot, SpotSession) is { } dateError)
 			return ValidationResult.Error(dateError);
 
 		if (Vendor != null && Vendor.Trim().ToLowerInvariant() is not ("webull" or "schwab"))

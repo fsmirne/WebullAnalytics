@@ -40,7 +40,7 @@ internal sealed class AnalyzeRegimeSettings : AILiveTickerSubcommandSettings
 	{
 		var baseResult = base.Validate();
 		if (!baseResult.Successful) return baseResult;
-		if (AsOf.Validate(Date, fillAllowed: false, spot: null) is { } dateError)
+		if (AsOf.Validate(Date, source: null, spot: null) is { } dateError)
 			return Spectre.Console.ValidationResult.Error(dateError);
 		if (PinnedInstant > MarketTime.NowEt())
 			return Spectre.Console.ValidationResult.Error("--date: the regime is scored against the market at an instant that has happened; a future one has none");

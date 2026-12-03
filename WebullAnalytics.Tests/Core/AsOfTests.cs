@@ -27,6 +27,28 @@ public class AsOfTests
 	}
 
 	[Fact]
+	public void Proposal_IsResolvedLater()
+	{
+		Assert.True(AsOf.TryParse("proposal", out var value, out _));
+		Assert.Equal(AsOfKind.Proposal, value.Kind);
+		Assert.Null(value.Instant);
+		Assert.True(value.IsPast);
+	}
+
+	[Fact]
+	public void SourceInstant_NeedsItsOwnSource()
+	{
+		Assert.Equal("--date proposal needs --proposal", AsOf.Validate("proposal", source: null, spot: null));
+		Assert.Equal("--date proposal needs --proposal", AsOf.Validate("proposal", source: AsOfKind.Fill, spot: null));
+		Assert.Equal("--date fill needs --fill", AsOf.Validate("fill", source: AsOfKind.Proposal, spot: null));
+		Assert.Null(AsOf.Validate("proposal", source: AsOfKind.Proposal, spot: null));
+		Assert.NotNull(AsOf.Validate("proposal", source: AsOfKind.Proposal, spot: "SPY:700"));
+		Assert.Equal(AsOfKind.Fill, AsOf.SourceOf(fill: true, proposal: false));
+		Assert.Equal(AsOfKind.Proposal, AsOf.SourceOf(fill: false, proposal: true));
+		Assert.Null(AsOf.SourceOf(fill: false, proposal: false));
+	}
+
+	[Fact]
 	public void DateAlone_IsTenAmEt()
 	{
 		Assert.True(AsOf.TryParse("2026-10-09", out var value, out _));
@@ -66,30 +88,30 @@ public class AsOfTests
 	public void Malformed_IsRejected(string text) => Assert.False(AsOf.TryParse(text, out _, out _));
 
 	[Fact]
-	public void Fill_NeedsAFill() => Assert.Equal("--date fill needs --fill", AsOf.Validate("fill", fillAllowed: false, spot: null));
+	public void Fill_NeedsAFill() => Assert.Equal("--date fill needs --fill", AsOf.Validate("fill", source: null, spot: null));
 
 	[Fact]
 	public void Spot_IsRejectedAtAPastInstant()
 	{
-		Assert.NotNull(AsOf.Validate("2026-10-09", fillAllowed: false, spot: "SPY:700"));
-		Assert.NotNull(AsOf.Validate("fill", fillAllowed: true, spot: "SPY:700"));
-		Assert.Null(AsOf.Validate("now", fillAllowed: false, spot: "SPY:700"));
-		Assert.Null(AsOf.Validate(DateTime.Today.AddDays(30).ToString("yyyy-MM-dd"), fillAllowed: false, spot: "SPY:700"));
+		Assert.NotNull(AsOf.Validate("2026-10-09", source: null, spot: "SPY:700"));
+		Assert.NotNull(AsOf.Validate("fill", source: AsOfKind.Fill, spot: "SPY:700"));
+		Assert.Null(AsOf.Validate("now", source: null, spot: "SPY:700"));
+		Assert.Null(AsOf.Validate(DateTime.Today.AddDays(30).ToString("yyyy-MM-dd"), source: null, spot: "SPY:700"));
 	}
 
 	[Fact]
 	public void Extended_IsRejectedAtAPastInstant()
 	{
-		Assert.NotNull(AsOf.Validate("2026-10-09", fillAllowed: false, spot: null, session: SpotSession.Extended));
-		Assert.NotNull(AsOf.Validate("fill", fillAllowed: true, spot: null, session: SpotSession.Extended));
-		Assert.Null(AsOf.Validate("now", fillAllowed: false, spot: null, session: SpotSession.Extended));
-		Assert.Null(AsOf.Validate(DateTime.Today.AddDays(30).ToString("yyyy-MM-dd"), fillAllowed: false, spot: null, session: SpotSession.Extended));
+		Assert.NotNull(AsOf.Validate("2026-10-09", source: null, spot: null, session: SpotSession.Extended));
+		Assert.NotNull(AsOf.Validate("fill", source: AsOfKind.Fill, spot: null, session: SpotSession.Extended));
+		Assert.Null(AsOf.Validate("now", source: null, spot: null, session: SpotSession.Extended));
+		Assert.Null(AsOf.Validate(DateTime.Today.AddDays(30).ToString("yyyy-MM-dd"), source: null, spot: null, session: SpotSession.Extended));
 	}
 	[Fact]
 	public void Overnight_IsRejectedAtAPastInstant()
 	{
-		Assert.Equal("--overnight doesn't apply at a past --date: the spot is the stored market's at that instant", AsOf.Validate("2026-10-09", fillAllowed: false, spot: null, session: SpotSession.Overnight));
-		Assert.Null(AsOf.Validate("now", fillAllowed: false, spot: null, session: SpotSession.Overnight));
+		Assert.Equal("--overnight doesn't apply at a past --date: the spot is the stored market's at that instant", AsOf.Validate("2026-10-09", source: null, spot: null, session: SpotSession.Overnight));
+		Assert.Null(AsOf.Validate("now", source: null, spot: null, session: SpotSession.Overnight));
 	}
 
 	[Fact]
