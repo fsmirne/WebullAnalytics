@@ -36,15 +36,8 @@ internal static class HistoricalMarkOverlay
 		if (books == null) return (null, booksError);
 
 		var openInterest = await AsOfOpenInterest.LoadAsync(symbols, instant.Date, theta, cancellation);
-		var quotes = liveQuotes != null ? new Dictionary<string, OptionContractQuote>(liveQuotes, StringComparer.OrdinalIgnoreCase) : new Dictionary<string, OptionContractQuote>(StringComparer.OrdinalIgnoreCase);
-		foreach (var (symbol, book) in books)
-		{
-			// HV carries over from the live quote: it is the sane-IV fallback GetLegIv reaches for when a leg's IV can't be solved from the
-			// as-of mid. IV stays null — the pipeline back-solves it from this bid/ask at the instant it was struck.
-			OptionContractQuote? live = null;
-			liveQuotes?.TryGetValue(symbol, out live);
-			quotes[symbol] = FillTimeMarket.ToQuote(symbol, book, openInterest.TryGetValue(symbol, out var oi) ? oi : null) with { HistoricalVolatility = live?.HistoricalVolatility };
-		}
+		var asOf = books.ToDictionary(kv => kv.Key, kv => FillTimeMarket.ToQuote(kv.Key, kv.Value, openInterest.TryGetValue(kv.Key, out var oi) ? oi : null), StringComparer.OrdinalIgnoreCase);
+		var quotes = OverLive(asOf, liveQuotes);
 
 		var underlyings = liveUnderlyings != null ? new Dictionary<string, decimal>(liveUnderlyings, StringComparer.OrdinalIgnoreCase) : new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
 		var intradayCache = new IntradayBarCache(WebullIntradayBars.CreateFetcher(apiConfig));
@@ -60,5 +53,20 @@ internal static class HistoricalMarkOverlay
 		await FillTimeMarket.ApplySessionRateAsync(instant.Date, cancellation);
 		Console.WriteLine($"Market as of {instant:yyyy-MM-dd HH:mm} ET: {books.Count} leg(s) from {source}; spot {string.Join(", ", roots.Select(r => $"{r} ${underlyings[r]:F2}"))}.");
 		return (new Result(quotes, underlyings), null);
+	}
+
+	/// <summary>The as-of quotes over the live ones: every as-of leg replaces its live quote, keeping only the live HV, the sane-IV fallback
+	/// GetLegIv reaches for when a leg's IV can't be solved from the as-of mid (IV stays null: the pipeline back-solves it from the as-of
+	/// bid/ask at the instant it was struck). Live legs the as-of books don't cover pass through.</summary>
+	internal static Dictionary<string, OptionContractQuote> OverLive(IReadOnlyDictionary<string, OptionContractQuote> asOf, IReadOnlyDictionary<string, OptionContractQuote>? liveQuotes)
+	{
+		var quotes = liveQuotes != null ? new Dictionary<string, OptionContractQuote>(liveQuotes, StringComparer.OrdinalIgnoreCase) : new Dictionary<string, OptionContractQuote>(StringComparer.OrdinalIgnoreCase);
+		foreach (var (symbol, quote) in asOf)
+		{
+			OptionContractQuote? live = null;
+			liveQuotes?.TryGetValue(symbol, out live);
+			quotes[symbol] = quote with { HistoricalVolatility = live?.HistoricalVolatility ?? quote.HistoricalVolatility };
+		}
+		return quotes;
 	}
 }

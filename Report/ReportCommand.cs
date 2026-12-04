@@ -398,6 +398,15 @@ class ReportCommand : AsyncCommand<ReportSettings>
 		return 0;
 	}
 
+	/// <summary><paramref name="over"/>'s entries over <paramref name="under"/>'s (either may be null).</summary>
+	private static IReadOnlyDictionary<string, decimal>? MergeOver(IReadOnlyDictionary<string, decimal>? over, IReadOnlyDictionary<string, decimal>? under)
+	{
+		if (over == null) return under;
+		var merged = under != null ? new Dictionary<string, decimal>(under, StringComparer.OrdinalIgnoreCase) : new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+		foreach (var (key, value) in over) merged[key] = value;
+		return merged;
+	}
+
 	/// <summary>Everything the break-even panels and time-decay grids price from, for <paramref name="positionRows"/>: the live
 	/// chain (or, at a past evaluation instant, the real as-of marks and spot — quote store, else ThetaData), dividends, the risk-free rate, and the
 	/// --spot/--iv/--levels/calibration overrides. Shared by `report` and `analyze trade` so both grids price identically. Null with why when a past
@@ -432,8 +441,10 @@ class ReportCommand : AsyncCommand<ReportSettings>
 				if (optionSymbols.Count > 0)
 				{
 					var (quotes, underlyings) = await AnalyzeCommon.FetchLiveChainByVendor(optionSymbols, vendor, cancellation);
-					optionQuotesBySymbol = quotes;
-					underlyingPrices = underlyings;
+					// A past instant's preloaded books (BID/MID/ASK resolution) stay authoritative over today's chain, as do their spots: the
+					// live chain only fills the legs they don't cover and lends each its HV, as HistoricalMarkOverlay does.
+					optionQuotesBySymbol = preloadedAsOf ? HistoricalMarkOverlay.OverLive(preloadedQuotes!, quotes) : quotes;
+					underlyingPrices = preloadedAsOf ? MergeOver(preloadedUnderlyingPrices, underlyings) : underlyings;
 					WebullAnalytics.Utils.Log.Debug($"{LiveQuoteSource.VendorName(vendor)}: retrieved {optionQuotesBySymbol.Count} contract quote(s).");
 				}
 
@@ -465,7 +476,11 @@ class ReportCommand : AsyncCommand<ReportSettings>
 		var marksAsOfEvalDate = false;
 		var positionSymbols = OptionSymbolsFromRows(positionRows);
 		if (EvaluationDate.IsPast && preloadedAsOf && positionSymbols.All(s => preloadedQuotes!.ContainsKey(s)))
+		{
+			// The live fetch above applied today's risk-free rate over the session's, which the preload had pinned.
+			await FillTimeMarket.ApplySessionRateAsync(OptionMath.HistoricalQuotesStruckAt?.Date ?? EvaluationDate.Instant!.Value.Date, cancellation);
 			marksAsOfEvalDate = true;
+		}
 		else if (EvaluationDate.IsPast && positionRows.Count > 0)
 		{
 			var (overlay, overlayError) = await HistoricalMarkOverlay.ApplyAsync(EvaluationDate.Instant!.Value, nearestBoundary, positionSymbols, optionQuotesBySymbol, underlyingPrices, cancellation);
