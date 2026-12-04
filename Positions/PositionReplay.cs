@@ -34,6 +34,12 @@ internal static class PositionReplay
 		public string BalancedLegs = "";
 		public int BalancedUnitQty;
 		public decimal BalancedCash;
+		public bool BalancedAdjusted;
+		// Whether the basis carries cash from something other than opening or adding the open legs (see IsRollAdjusted): Adjusted for a leg
+		// closed or expired with the rest still open (a balanced partial close is not one: ApplyPartialCloseBasis keeps the per-unit basis),
+		// RolledLegs for a leg opened against a reduction of another (a roll), so a fan-out split flags only the rolled sub-position.
+		public bool Adjusted;
+		public HashSet<string> RolledLegs = new(StringComparer.Ordinal);
 	}
 
 	/// <summary>One state-machine input — either a strategy order (multiple trades sharing ParentStrategySeq) or a standalone trade.</summary>
@@ -97,6 +103,7 @@ internal static class PositionReplay
 				// Legacy behavior: without spot-at-expiry data, treat as OTM and silently remove.
 				lin.OpenLegs.Remove(mk);
 				lin.TradeHistory.Add(new NetDebitTrade(evaluationDate, $"[expired OTM: {mk}]", Side.Sell, 0, 0m, 0m));
+				lin.Adjusted = true;
 			}
 
 			if (lin.OpenLegs.Count == 0) continue;
@@ -452,6 +459,8 @@ internal static class PositionReplay
 
 		target.RunningCash += donor.RunningCash;
 		target.FirstEntryCash += donor.FirstEntryCash;
+		target.Adjusted |= donor.Adjusted;
+		target.RolledLegs.UnionWith(donor.RolledLegs);
 		target.BalancedUnitQty = 0; // the merged lineage is a different position; its next balanced state starts a new record
 		target.TradeHistory.AddRange(donor.TradeHistory);
 		target.UnitQty = target.OpenLegs.Values.Count > 0 ? target.OpenLegs.Values.Min(v => v.Qty) : 0;
@@ -525,19 +534,25 @@ internal static class PositionReplay
 			else
 			{
 				lin.OpenLegs[t.MatchKey] = (t.Side, qtyInLineageUnits);
+				var unmatchedPools = reductionPools.Count;
 				lin.CarriedLegPrices[t.MatchKey] = ResolveNewLegCarriedPrice(t, reductionPools);
+				if (reductionPools.Count < unmatchedPools) lin.RolledLegs.Add(t.MatchKey);
 			}
 		}
 
 		// UnitQty = min of leg qtys across open legs (balanced after strategy orders in the common case).
 		lin.UnitQty = lin.OpenLegs.Values.Count > 0 ? lin.OpenLegs.Values.Min(v => v.Qty) : 0;
 
+		if (reductionPools.Count > 0) lin.Adjusted = true; // a reduction no new leg rolled into: a close
 		ApplyPartialCloseBasis(lin);
 
 		// Imbalance (if any) is deferred to end-of-replay settlement via SettleImbalances —
 		// partial-fill strategy orders temporarily imbalance lineages mid-replay but usually
 		// self-resolve before the replay ends.
 	}
+
+	/// <summary>The lineage's basis was changed by a roll or a close/expiry of some legs, not only by opening and adding its open legs.</summary>
+	private static bool IsAdjusted(Lineage lin) => lin.Adjusted || lin.OpenLegs.Keys.Any(lin.RolledLegs.Contains);
 
 	private static bool IsBalanced(Lineage lin) => lin.OpenLegs.Count > 0 && lin.OpenLegs.Values.Min(v => v.Qty) == lin.OpenLegs.Values.Max(v => v.Qty);
 
@@ -550,6 +565,7 @@ internal static class PositionReplay
 		lin.BalancedLegs = LegSignature(lin);
 		lin.BalancedUnitQty = lin.OpenLegs.Values.Min(v => v.Qty);
 		lin.BalancedCash = lin.RunningCash;
+		lin.BalancedAdjusted = lin.Adjusted;
 	}
 
 	/// <summary>
@@ -563,6 +579,7 @@ internal static class PositionReplay
 		var unitQty = lin.OpenLegs.Values.Min(v => v.Qty);
 		if (unitQty >= lin.BalancedUnitQty || LegSignature(lin) != lin.BalancedLegs) return;
 		lin.RunningCash = lin.BalancedCash * unitQty / lin.BalancedUnitQty;
+		lin.Adjusted = lin.BalancedAdjusted;
 	}
 
 	private static Dictionary<string, ReductionPool> BuildReductionPools(Event evt, IReadOnlyDictionary<string, (Side Side, int Qty)> preEventOpenLegs, IReadOnlyDictionary<string, (decimal InitPrice, decimal AdjPrice)> preEventLegPrices)
@@ -675,7 +692,9 @@ internal static class PositionReplay
 				RunningCash = spawnCash,
 				FirstEntryCash = spawnInitCash,
 				FirstEntryQty = excess,
-				UnitQty = excess
+				UnitQty = excess,
+				Adjusted = lin.Adjusted,
+				RolledLegs = new HashSet<string>(lin.RolledLegs, StringComparer.Ordinal)
 			};
 			spawn.OpenLegs[imbalancedKey] = (side, excess);
 			spawn.CarriedLegPrices[imbalancedKey] = (spawnedCarried.InitPrice, spawnAdj);
@@ -710,7 +729,9 @@ internal static class PositionReplay
 				RunningCash = lin.RunningCash * spawnRatio,
 				FirstEntryCash = lin.FirstEntryCash * spawnRatio,
 				FirstEntryQty = excess,
-				UnitQty = excess
+				UnitQty = excess,
+				Adjusted = lin.Adjusted,
+				RolledLegs = new HashSet<string>(lin.RolledLegs, StringComparer.Ordinal)
 			};
 			spawn.OpenLegs[key] = (side, excess);
 			spawn.TradeHistory.Add(new NetDebitTrade(markerTimestamp, $"[split from lineage {lin.Id} at end of replay]", Side.Buy, excess, 0m, spawn.RunningCash));
@@ -777,7 +798,9 @@ internal static class PositionReplay
 					OpeningCash = lin.OpeningCash,
 					OpeningQty = lin.OpeningQty,
 					FirstEntryTimestamp = lin.FirstEntryTimestamp,
-					TradeHistory = new List<NetDebitTrade>(history)
+					TradeHistory = new List<NetDebitTrade>(history),
+					Adjusted = lin.Adjusted,
+					RolledLegs = new HashSet<string>(lin.RolledLegs, StringComparer.Ordinal)
 				};
 
 			if (i == 0)
@@ -986,7 +1009,8 @@ internal static class PositionReplay
 					InitialAvgPrice: Math.Abs(openPrice),
 					AdjustedAvgPrice: adjustedAvg,
 					MatchKey: matchKey,
-					OpenQty: lin.OpeningQty
+					OpenQty: lin.OpeningQty,
+					IsRollAdjusted: IsAdjusted(lin)
 				));
 
 				if (lin.TradeHistory.Count > 1)
@@ -1034,7 +1058,8 @@ internal static class PositionReplay
 				IsStrategyLeg: false,
 				InitialAvgPrice: parentOpen,
 				AdjustedAvgPrice: parentAdj,
-				OpenQty: lin.OpeningQty
+				OpenQty: lin.OpeningQty,
+				IsRollAdjusted: IsAdjusted(lin)
 			));
 
 			var parentRowIndex = rows.Count - 1;
@@ -1064,7 +1089,8 @@ internal static class PositionReplay
 					IsStrategyLeg: true,
 					InitialAvgPrice: openPrice,
 					AdjustedAvgPrice: adjPrice,
-					MatchKey: mk
+					MatchKey: mk,
+					IsRollAdjusted: IsAdjusted(lin)
 				));
 			}
 

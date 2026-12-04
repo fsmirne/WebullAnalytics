@@ -522,8 +522,7 @@ public static class BreakEvenAnalyzer
 		var rawPremium = OptionMath.GetPremium(row);
 		var premium = row.Asset == Asset.OptionStrategy ? rawPremium : Math.Abs(rawPremium);
 		var premiumStr = Formatters.FormatSignedPrice(premium, row.Asset);
-		var hasRollAdjustment = row.AdjustedAvgPrice.HasValue && row.AdjustedAvgPrice.Value != row.AvgPrice;
-		var adjSuffix = hasRollAdjustment ? " after-roll" : "";
+		var adjSuffix = row.IsRollAdjusted ? " after-roll" : "";
 		var expiry = expiryOverride ?? row.Expiry;
 		var expiryStr = expiry.HasValue ? Formatters.FormatOptionDate(expiry.Value) : "N/A";
 		return $"{row.Qty}x @ {premiumStr}{adjSuffix}, Exp {expiryStr}";

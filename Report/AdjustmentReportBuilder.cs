@@ -59,8 +59,7 @@ internal static class AdjustmentReportBuilder
 
 		var openCost = row.InitialAvgPrice ?? row.AvgPrice;
 		var avgCost = row.AvgPrice;
-		var afterRollCost = row.AdjustedAvgPrice ?? row.AvgPrice;
-		var hasChange = openCost != avgCost || afterRollCost != avgCost;
+		var hasChange = openCost != avgCost || row.IsRollAdjusted;
 		if (!hasChange && credits.Count == 0) return null;
 
 		return new PriceBreakdown(row.Instrument, row.Asset, row.Side, row.Qty, row.OpenQty ?? row.Qty, openCost, avgCost, row.AdjustedAvgPrice, costSteps, credits.Count > 0 ? credits : null, null, null, null, StandaloneAdjustments: standaloneAdjustments);
@@ -108,8 +107,7 @@ internal static class AdjustmentReportBuilder
 		if (adjustment != null && adjustment.Trades.Count >= 2)
 		{
 			var openCost = summaryRow.InitialAvgPrice ?? summaryRow.AvgPrice;
-            var afterRollCost = summaryRow.AdjustedAvgPrice ?? summaryRow.AvgPrice;
-			var hasAfterRollChange = afterRollCost != summaryRow.AvgPrice;
+			var hasAfterRollChange = summaryRow.IsRollAdjusted;
 			var visibleTrades = adjustment.Trades;
 			string? tradesLabel = null;
 

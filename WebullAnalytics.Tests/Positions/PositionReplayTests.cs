@@ -394,4 +394,80 @@ public class PositionReplayTests
 		Assert.Equal(7.95m, decimal.Round(longLeg.AdjustedAvgPrice!.Value, 2));
 		Assert.Equal(1.13m, decimal.Round(shortLeg.AdjustedAvgPrice!.Value, 2));
 	}
+
+	private static readonly DateTime FlagLongExpiry = new(2026, 12, 24);
+	private static readonly DateTime FlagShortExpiry = new(2026, 12, 7);
+	private static readonly DateTime FlagRolledExpiry = new(2026, 12, 14);
+	private static readonly DateTime FlagOpened = new(2026, 12, 2, 14, 54, 0, DateTimeKind.Utc);
+
+	private static Trade FlagLeg(int seq, DateTime at, DateTime expiry, decimal strike, Side side, int qty, decimal price, int? parent = null) =>
+		new(seq, at, Formatters.FormatOptionDisplay("SPY", expiry, strike), MatchKeys.Option(MatchKeys.OccSymbol("SPY", expiry, strike, "C")), Asset.Option, "Call", side, qty, price, Trade.OptionMultiplier, expiry, parent);
+
+	private static Trade FlagCombo(int seq, DateTime at, Side side, int qty, decimal price) =>
+		new(seq, at, "SPY 24 Dec 2026", "strategy:Diagonal:SPY:2026-12-24:C754,C759", Asset.OptionStrategy, "Diagonal", side, qty, price, Trade.OptionMultiplier, FlagLongExpiry);
+
+	private static PositionRow FlagParent(List<Trade> trades, DateTime asOf) =>
+		PositionReplay.Execute(new Dictionary<string, List<Lot>>(), new Dictionary<string, Trade>(), trades, asOf: asOf).rows.Single(r => r.Asset == Asset.OptionStrategy);
+
+	/// <summary>The 2026-12-02 SPY.DC2 proposal at its entry mids: the cash rounds each leg's qty×price to the cent (4.72 − 0.18), the leg
+	/// prices don't (4.725 − 0.175), so the adjusted cost differs from the average cost on a trade nothing was done to. It must not read as rolled.</summary>
+	[Fact]
+	public void IsRollAdjusted_FreshSubPennyEntryIsNotAdjusted()
+	{
+		var parent = FlagParent(
+		[
+			FlagCombo(1, FlagOpened, Side.Buy, 1, 4.55m),
+			FlagLeg(2, FlagOpened, FlagLongExpiry, 754m, Side.Buy, 1, 4.725m, 1),
+			FlagLeg(3, FlagOpened, FlagShortExpiry, 759m, Side.Sell, 1, 0.175m, 1),
+		], FlagOpened.Date);
+
+		Assert.NotEqual(parent.AvgPrice, parent.AdjustedAvgPrice);
+		Assert.False(parent.IsRollAdjusted);
+	}
+
+	[Fact]
+	public void IsRollAdjusted_RollingTheShortIsAdjusted()
+	{
+		var rolled = FlagOpened.AddDays(2);
+		var parent = FlagParent(
+		[
+			FlagCombo(1, FlagOpened, Side.Buy, 2, 4.55m),
+			FlagLeg(2, FlagOpened, FlagLongExpiry, 754m, Side.Buy, 2, 4.725m, 1),
+			FlagLeg(3, FlagOpened, FlagShortExpiry, 759m, Side.Sell, 2, 0.175m, 1),
+			FlagLeg(4, rolled, FlagShortExpiry, 759m, Side.Buy, 2, 0.05m),
+			FlagLeg(5, rolled.AddSeconds(30), FlagRolledExpiry, 759m, Side.Sell, 2, 0.60m),
+		], rolled.Date);
+
+		Assert.True(parent.IsRollAdjusted);
+	}
+
+	[Fact]
+	public void IsRollAdjusted_LegByLegPartialCloseIsNotAdjusted()
+	{
+		var closed = FlagOpened.AddDays(1);
+		var parent = FlagParent(
+		[
+			FlagCombo(1, FlagOpened, Side.Buy, 4, 4.55m),
+			FlagLeg(2, FlagOpened, FlagLongExpiry, 754m, Side.Buy, 4, 4.725m, 1),
+			FlagLeg(3, FlagOpened, FlagShortExpiry, 759m, Side.Sell, 4, 0.175m, 1),
+			FlagLeg(4, closed, FlagLongExpiry, 754m, Side.Sell, 2, 5.10m),
+			FlagLeg(5, closed.AddSeconds(30), FlagShortExpiry, 759m, Side.Buy, 2, 0.12m),
+		], closed.Date);
+
+		Assert.Equal(2, parent.Qty);
+		Assert.False(parent.IsRollAdjusted);
+	}
+
+	[Fact]
+	public void IsRollAdjusted_ExpiredShortIsAdjusted()
+	{
+		var rows = PositionReplay.Execute(new Dictionary<string, List<Lot>>(), new Dictionary<string, Trade>(),
+		[
+			FlagCombo(1, FlagOpened, Side.Buy, 1, 4.55m),
+			FlagLeg(2, FlagOpened, FlagLongExpiry, 754m, Side.Buy, 1, 4.725m, 1),
+			FlagLeg(3, FlagOpened, FlagShortExpiry, 759m, Side.Sell, 1, 0.175m, 1),
+		], asOf: FlagShortExpiry.AddDays(1)).rows;
+
+		Assert.True(rows.Single().IsRollAdjusted);
+	}
 }

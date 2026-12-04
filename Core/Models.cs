@@ -130,6 +130,8 @@ public record ReportRow(
 /// <param name="AvgPrice">Current average cost of the open position before roll adjustments</param>
 /// <param name="InitialAvgPrice">Opening cost when the position lineage was first opened</param>
 /// <param name="AdjustedAvgPrice">Roll-adjusted average cost after applying roll credits/debits</param>
+/// <param name="IsRollAdjusted">The position's basis was changed by a roll, or a leg closed or expired with the rest still open. Read this, not
+/// AdjustedAvgPrice != AvgPrice: the adjusted cost comes from cash rounded per leg to the cent, so a fresh sub-penny entry differs from it.</param>
 public record PositionRow(
 	string Instrument,
 	Asset Asset,
@@ -142,7 +144,8 @@ public record PositionRow(
 	decimal? InitialAvgPrice = null,
 	decimal? AdjustedAvgPrice = null,
 	string? MatchKey = null,
-	int? OpenQty = null
+	int? OpenQty = null,
+	bool IsRollAdjusted = false
 );
 
 /// <summary>
