@@ -70,6 +70,11 @@ internal sealed class BacktestRunner
 	private Open.Cascade.CascadeSignalLedger? _cascadeLedger;
 	/// <summary>Cascade trades the opener proposed that the book did not take, by setup (and neutral side), with the reason (sized to zero, refused by the book, the daily cap).</summary>
 	private readonly List<(Analyze.CascadeRegime Setup, string? Side, string Reason)> _cascadeUnfilled = new();
+	private readonly List<(DateTime OpenEt, string Reason)> _replayUnsized = new();
+
+	/// <summary>Per day, the first live pick the book could not size (risk budget, free cash or buying power below one contract), in time order.
+	/// A later pick of that day may still have booked (<see cref="ProposalReplayOpen.Qty"/>).</summary>
+	public IReadOnlyList<(DateTime OpenEt, string Reason)> ReplayUnsized => _replayUnsized;
 	/// <summary>The reading the cascade opener's reader hands back: set by the day loop just before each evaluation.</summary>
 	private Analyze.CascadeLiveRead? _cascadeRead;
 	/// <summary>Today's cascade readings (null without any), the next one <see cref="AdvanceDayThroughAsync"/> evaluates, and today's
@@ -108,6 +113,10 @@ internal sealed class BacktestRunner
 
 	public BacktestRunner(AIConfig config, SimulatedBook book, BacktestPositionSource positions, IBacktestQuoteSource quotes, HistoricalBarCache bars, HistoricalPriceCache closeCache, int topNPerStep, bool oracle = false, bool profile = false, int? fixedContracts = null, string pricingMode = SuggestionPricing.Mid, decimal? cross = null, int scanStride = 1, IReadOnlyDictionary<string, IReadOnlyList<DividendEvent>>? dividendsByRoot = null, bool splitStructures = false, IReadOnlyList<ProposalReplayOpen>? replayOpens = null, IReadOnlyList<(DateTime Date, double Rate)>? rateHistory = null, IntradayBarCache? intradayBars = null, int cascadeCadenceMinutes = 10, bool cascadeRecache = false)
 	{
+		// The VEX scalar is read off the full front-book chain at scoring time; a replayed pick carries only its own legs, so the book could
+		// not size it the way the opener would have. Refuse rather than silently size it without the scalar.
+		if (fixedContracts == null && config.Opener.VexSizing.Weight > 0m && replayOpens?.Any(o => o.Qty == null) == true)
+			throw new InvalidOperationException("replaying live proposals sizes each pick from the book, which cannot apply opener.vexSizing (weight > 0): set its weight to 0 or pass --lots N.");
 		_rateHistory = rateHistory;
 		_replayOpensByDate = replayOpens?.GroupBy(o => o.OpenEt.Date).ToDictionary(g => g.Key, g => g.OrderBy(o => o.OpenEt).ToList());
 		_config = config;
@@ -223,19 +232,33 @@ internal sealed class BacktestRunner
 			// existing score gate (cfg.MinScoreToOpen) decide when conditions warrant a fill. Top-N
 			// per step caps the number of opens (typically 1 for SPXW); first proposal that passes
 			// score + cash + qty wins the day. If no minute crosses, the day skips.
-			// Proposal-replay mode (--proposals) replaces this step entirely: the day's live-recorded proposal
-			// opens book at their recorded time, qty, and submit price — no scoring, sizing, or cash gate (the
-			// live sim already decided those) — and the rules/triggers/settlement below manage them as usual.
-			// EXCEPTION: --lots N (fixedContracts) overrides the recorded qty so a replay run can be compared
-			// per-lot / at a fixed size to a normal backtest (else the live 6-11 lot size dwarfs a --lots 1 run).
+			// Replay mode (--replay, --opens) replaces this step entirely: the day's replayed opens book at their recorded time and
+			// submit price — no scoring — and the rules/triggers/settlement below manage them as usual. Size: see ResolveReplayQtyAsync.
 			if (_replayOpensByDate != null)
 			{
 				if (_replayOpensByDate.TryGetValue(step.Date, out var todaysOpens))
+				{
+					// The opener sizes every minute of a day against the account read once, here (TryOpenAcrossDayAsync's postCash/postAccount).
+					var (dayCash, dayAccount) = await _positions.GetAccountStateAsync(step, cancellation);
+					var livePickBooked = false;
+					var unsizedRecorded = false;
 					foreach (var o in todaysOpens)
 					{
+						if (o.Qty == null && livePickBooked) continue;
 						await AdvanceDayThroughAsync(step, evaluator, tickerSet, o.OpenEt, cancellation);
-						OpenLegsIntoBook(o.OpenEt, o.Ticker, o.StructureKind, o.Legs, _fixedContracts ?? o.Qty, o.Spot, o.RawScore, o.FinalScore, o.RepIv, o.ApplySlippage);
+						var (qty, unsized) = ResolveReplayQty(o, dayCash, dayAccount);
+						if (qty >= 1)
+						{
+							OpenLegsIntoBook(o.OpenEt, o.Ticker, o.StructureKind, o.Legs, qty, o.Spot, o.RawScore, o.FinalScore, o.RepIv, o.ApplySlippage);
+							livePickBooked |= o.Qty == null;
+						}
+						else if (!unsizedRecorded)
+						{
+							_replayUnsized.Add((o.OpenEt, unsized ?? "sized to 0"));
+							unsizedRecorded = true;
+						}
 					}
+				}
 			}
 			else if (scoredOpener)
 			{
@@ -532,21 +555,42 @@ internal sealed class BacktestRunner
 		if (_fixedContracts.HasValue) return _fixedContracts.Value;
 		if (p.CashReserveBlocked) return 0;
 		if (p.Qty < 1) return 0;
-		// Buying power a new contract needs: its margin (MarginCalculator — the collateral, e.g. a credit vertical's width or an inverted
-		// diagonal's strike loss) plus the cash the book takes for it — the debit at the price it fills at, slippage and fees, exactly as
-		// SimulatedBook.Open charges them (the scorer's mid debit left those out, so a cap sized to the last dollar overdrew cash on the
-		// fill); a net credit received lands in cash. Existing positions hold their own margin, which the cash balance doesn't reflect
-		// (a debit already left cash; collateral never did). The backtest scores one ticker, so the proposal's spot prices any naked short.
-		if (BuildLegFillsFromProposal(p.Legs, 1) is not { } fillsForOne) return 0;
-		var marginPerContract = MarginCalculator.Requirement(MarginLegs(p.Legs.Select(l => (l.Symbol, string.Equals(l.Action, "buy", StringComparison.OrdinalIgnoreCase), l.Qty)), p.Legs), p.Spot).Total / Math.Max(1, p.Qty)
-			+ Math.Max(0m, _book.OpenCashOutPerContract(p.StructureKind, fillsForOne, applySlippage: true));
+		return CapToBuyingPower(p.Qty, p.StructureKind, p.Legs, p.Qty, p.Spot);
+	}
+
+	/// <summary>The size of a replayed open, with the reason when it is 0. <c>--lots N</c> = N. A prior backtest's open (<c>--opens</c>) = its
+	/// recorded qty. A live pick (<see cref="ProposalReplayOpen.Qty"/> null) = what the opener would size it at on THIS book: the opener's
+	/// sizing rule (<see cref="OpenCandidateEvaluator.SizeQty"/>) on the day's account state (<paramref name="cash"/>,
+	/// <paramref name="accountValue"/>, read where the opener reads it), then the same buying-power cap every backtest open gets — so the replay
+	/// and a normal backtest from the same starting cash size alike.</summary>
+	private (int Qty, string? Unsized) ResolveReplayQty(ProposalReplayOpen o, decimal cash, decimal accountValue)
+	{
+		if (_fixedContracts.HasValue) return (_fixedContracts.Value, null);
+		if (o.Qty is int recorded) return (recorded, null);
+		var (wanted, blocked) = OpenCandidateEvaluator.SizeQty(o.CapitalAtRiskPerContract ?? 0m, OpenCandidateEvaluator.FreeCash(_config, cash, accountValue), accountValue, _config.Opener);
+		if (wanted < 1) return (0, blocked);
+		var qty = CapToBuyingPower(wanted, o.StructureKind, o.Legs, legsQty: 1, o.Spot);
+		return qty >= 1 ? (qty, null) : (0, $"buying power ${_book.Cash:F0} short of one contract");
+	}
+
+	/// <summary><paramref name="wanted"/> capped to what the book's buying power affords. A new contract needs its margin (MarginCalculator —
+	/// the collateral, e.g. a credit vertical's width or an inverted diagonal's strike loss) plus the cash the book takes for it — the debit at
+	/// the price it fills at, slippage and fees, exactly as SimulatedBook.Open charges them (the scorer's mid debit left those out, so a cap sized
+	/// to the last dollar overdrew cash on the fill); a net credit received lands in cash. Existing positions hold their own margin, which the
+	/// cash balance doesn't reflect (a debit already left cash; collateral never did). The backtest scores one ticker, so the open's spot
+	/// prices any naked short. <paramref name="legsQty"/> is the quantity <paramref name="legs"/> already carry.</summary>
+	private int CapToBuyingPower(int wanted, OpenStructureKind kind, IReadOnlyList<ProposalLeg> legs, int legsQty, decimal spot)
+	{
+		if (BuildLegFillsFromProposal(legs, 1) is not { } fillsForOne) return 0;
+		var marginPerContract = MarginCalculator.Requirement(MarginLegs(legs.Select(l => (l.Symbol, string.Equals(l.Action, "buy", StringComparison.OrdinalIgnoreCase), l.Qty)), legs), spot).Total / Math.Max(1, legsQty)
+			+ Math.Max(0m, _book.OpenCashOutPerContract(kind, fillsForOne, applySlippage: true));
 		if (marginPerContract <= 0m) return 0;
 		var marginHeld = 0m;
 		foreach (var pos in _book.OpenPositions.Values)
-			marginHeld += MarginCalculator.Requirement(MarginLegs(pos.Legs.Select(l => (l.Symbol, l.Side == Side.Buy, l.Qty)), null), p.Spot).Total;
+			marginHeld += MarginCalculator.Requirement(MarginLegs(pos.Legs.Select(l => (l.Symbol, l.Side == Side.Buy, l.Qty)), null), spot).Total;
 		var buyingPower = _book.Cash - marginHeld;
 		var affordableQty = (int)Math.Floor(buyingPower / marginPerContract);
-		var qty = Math.Min(p.Qty, affordableQty);
+		var qty = Math.Min(wanted, affordableQty);
 		return qty < 1 ? 0 : qty;
 	}
 
@@ -2297,4 +2341,33 @@ internal sealed record BacktestResult(
 		var closed = LifecyclePnLs();
 		return (closed.Count(p => p > 0m), closed.Count(p => p <= 0m));
 	}
+
+	/// <summary>Per-trade edge stats over the closed lifecycles, or null when none closed. Unlike terminal P&L (which compounds with position
+	/// sizing), these are the sizing-robust read on whether the strategy has an edge.</summary>
+	public LifecycleStats? ClosedLifecycleStats()
+	{
+		var pnls = LifecyclePnLs();
+		if (pnls.Count == 0) return null;
+		var wins = pnls.Where(p => p > 0m).ToList();
+		var losses = pnls.Where(p => p <= 0m).ToList();
+		return new LifecycleStats(wins.Count, losses.Count, wins.Count > 0 ? wins.Average() : 0m, losses.Count > 0 ? losses.Average() : 0m, pnls.Average(), wins.Sum(), Math.Abs(losses.Sum()));
+	}
+
+	/// <summary>Every lifecycle in open order: its first Open fill, its contracts (summed over its Opens: an add-to-held books a second one), its
+	/// P&L (net cash − fees, plus the window-end mark when it is still open) and whether it was still open at the window end.</summary>
+	public IReadOnlyList<(BacktestFill Open, int Qty, decimal Pnl, bool OpenAtEnd)> Lifecycles() => Fills
+		.GroupBy(f => f.LineageId)
+		.Where(g => g.Any(f => f.Kind == BacktestFillKind.Open))
+		.Select(g => (Open: g.First(f => f.Kind == BacktestFillKind.Open), Qty: g.Where(f => f.Kind == BacktestFillKind.Open).Sum(f => f.Qty), Pnl: g.Sum(f => f.NetCashFlow - f.Fees) + EndMtmByLineage.GetValueOrDefault(g.Key), OpenAtEnd: IsOpenAtEnd(g)))
+		.OrderBy(l => l.Open.Date)
+		.ToList();
+}
+
+/// <summary>Per-trade stats over closed lifecycles. A scratch (P&L 0) counts as a loss, as in <see cref="BacktestResult.LifecycleWinLoss"/>.</summary>
+internal sealed record LifecycleStats(int Wins, int Losses, decimal AvgWin, decimal AvgLoss, decimal Expectancy, decimal GrossWin, decimal GrossLoss)
+{
+	public decimal WinRatePct => Wins + Losses > 0 ? Wins * 100m / (Wins + Losses) : 0m;
+
+	/// <summary>Gross win / gross loss. With no losing trades it is undefined (not zero): "∞" when there were wins, "—" with neither.</summary>
+	public string ProfitFactorDisplay => GrossLoss > 0m ? (GrossWin / GrossLoss).ToString("F2") : GrossWin > 0m ? "∞" : "—";
 }

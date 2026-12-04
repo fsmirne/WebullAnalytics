@@ -119,11 +119,11 @@ internal static class BacktestSummaryRenderer
 		}
 	}
 
-	private static void RenderFillsTable(BacktestResult result)
+	internal static void RenderFillsTable(BacktestResult result, string title = "Fill ledger")
 	{
 		if (result.Fills.Count == 0) { AnsiConsole.MarkupLine("[dim]No fills.[/]"); return; }
 
-		var table = new Table().Border(TableBorder.Rounded).Title("[bold]Fill ledger[/]").Expand();
+		var table = new Table().Border(TableBorder.Rounded).Title($"[bold]{Markup.Escape(title)}[/]").Expand();
 		table.AddColumn("When (ET)");
 		table.AddColumn("Ticker");
 		table.AddColumn("Kind");
@@ -482,21 +482,11 @@ internal static class BacktestSummaryRenderer
 		// trade, and profit factor (gross win / gross loss) is dimensionless — both meaningful even when
 		// terminal equity is dominated by the compounding feedback loop. Under `--lots N` they are the
 		// primary metric, since terminal P&L is then just their additive sum.
-		var pnls = result.LifecyclePnLs();
-		if (pnls.Count > 0)
+		if (result.ClosedLifecycleStats() is { } stats)
 		{
-			var winPnls = pnls.Where(p => p > 0m).ToList();
-			var lossPnls = pnls.Where(p => p <= 0m).ToList();
-			var avgWin = winPnls.Count > 0 ? winPnls.Average() : 0m;
-			var avgLoss = lossPnls.Count > 0 ? lossPnls.Average() : 0m;
-			var expectancy = pnls.Average();
-			var grossLoss = Math.Abs(lossPnls.Sum());
-			var grossWin = winPnls.Sum();
-			table.AddRow("Avg win / loss (per trade)", $"[green]${avgWin:N2}[/] / [red]${avgLoss:N2}[/]");
-			table.AddRow("Expectancy (per trade)", $"[{(expectancy >= 0 ? "green" : "red")}]${expectancy:N2}[/]");
-			// PF is gross win / gross loss. With no losing trades it's undefined (not zero) — show "∞" when
-			// there were wins, "—" only when there were no winners either.
-			table.AddRow("Profit factor", grossLoss > 0m ? $"{grossWin / grossLoss:F2}" : (grossWin > 0m ? "∞" : "—"));
+			table.AddRow("Avg win / loss (per trade)", $"[green]${stats.AvgWin:N2}[/] / [red]${stats.AvgLoss:N2}[/]");
+			table.AddRow("Expectancy (per trade)", $"[{(stats.Expectancy >= 0 ? "green" : "red")}]${stats.Expectancy:N2}[/]");
+			table.AddRow("Profit factor", stats.ProfitFactorDisplay);
 		}
 
 		AnsiConsole.Write(table);

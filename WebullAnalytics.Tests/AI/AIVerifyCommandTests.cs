@@ -17,7 +17,6 @@ public class AIVerifyCommandTests
 		new(
 			TimestampEt: timestamp ?? new DateTime(2026, 11, 18, 9, 30, 0),
 			Structure: structure,
-			Qty: 7,
 			Legs: legs,
 			Spot: spot,
 			NetPerShare: -8.77m,
@@ -72,7 +71,7 @@ public class AIVerifyCommandTests
 	}
 
 	[Fact]
-	public void ClassifyScoredComparison_UniformStrikeOffset_ReturnsStrikeShift()
+	public void ClassifyScoredComparison_UniformStrikeOffset_ReturnsShift()
 	{
 		var live = MakeProposal("LongDiagonal", [
 			new VerifyLeg("buy", "SPY261211C00731000", 13.70m),
@@ -86,12 +85,12 @@ public class AIVerifyCommandTests
 
 		var (verdict, detail) = AIVerifyCommand.ClassifyScoredComparison(live, bt, strikeStep: 1m, riskFreeRate: 0.04);
 
-		Assert.Equal(VerifyVerdict.StrikeShift, verdict);
+		Assert.Equal(VerifyVerdict.Shift, verdict);
 		Assert.Equal("strike +2", detail);
 	}
 
 	[Fact]
-	public void ClassifyScoredComparison_ShortStrikeOneStepAtScoreTie_ReturnsStrikeShift()
+	public void ClassifyScoredComparison_ShortStrikeOneStepAtScoreTie_ReturnsShift()
 	{
 		var live = MakeProposal("LongDiagonal", [
 			new VerifyLeg("buy", "SPY261211C00731000", 13.70m),
@@ -105,12 +104,12 @@ public class AIVerifyCommandTests
 
 		var (verdict, detail) = AIVerifyCommand.ClassifyScoredComparison(live, bt, strikeStep: 1m, riskFreeRate: 0.04);
 
-		Assert.Equal(VerifyVerdict.StrikeShift, verdict);
+		Assert.Equal(VerifyVerdict.Shift, verdict);
 		Assert.Equal("buy 0, sell +1", detail);
 	}
 
 	[Fact]
-	public void ClassifyScoredComparison_SameTypeStrikeShiftBeyondTieTolerance_ReturnsStrikeShiftNotLegFlip()
+	public void ClassifyScoredComparison_SameTypeStrikeShiftBeyondTieTolerance_ReturnsShiftNotLegFlip()
 	{
 		var live = MakeProposal("LongDiagonal", [
 			new VerifyLeg("buy", "SPY261211C00731000", 13.70m),
@@ -124,7 +123,7 @@ public class AIVerifyCommandTests
 
 		var (verdict, detail) = AIVerifyCommand.ClassifyScoredComparison(live, bt, strikeStep: 1m, riskFreeRate: 0.04);
 
-		Assert.Equal(VerifyVerdict.StrikeShift, verdict);
+		Assert.Equal(VerifyVerdict.Shift, verdict);
 		Assert.Equal("buy +1, sell +3", detail);
 	}
 
@@ -182,6 +181,26 @@ public class AIVerifyCommandTests
 	}
 
 	[Fact]
+	public void ClassifyScoredComparison_NeighborShortListingAndLongStrike_ReturnsShiftNotMismatch()
+	{
+		// SPY.DC2 2026-11-24: live short 707P 11/30, bt short 707P 12/01 (next daily listing), long 721P vs 723P on the same 12/18 listing,
+		// scores -14.31 / -14.16. Break-evens 724.6 / 725.4: the same trade one listing over, not a different trade.
+		var live = MakeProposal("LongDiagonal", [
+			new VerifyLeg("sell", "SPY261130P00707000", 7.07m),
+			new VerifyLeg("buy", "SPY261218P00721000", 21.37m)
+		], spot: 714.18m, finalScore: -14.31m, timestamp: new DateTime(2026, 11, 24, 9, 30, 42), repIv: 0.271m);
+		var bt = MakeBtOpen("LongDiagonal", [
+			new BacktestLegFill("SPY261201P00707000", Side.Sell, 1, 7.77m),
+			new BacktestLegFill("SPY261218P00723000", Side.Buy, 1, 21.91m)
+		], spot: 714.64m, finalScore: -14.16m, timestamp: new DateTime(2026, 11, 24, 9, 30, 0), repIv: 0.271m);
+
+		var (verdict, note) = AIVerifyCommand.ClassifyScoredComparison(live, bt, strikeStep: 1m, riskFreeRate: 0.037);
+
+		Assert.Equal(VerifyVerdict.Shift, verdict);
+		Assert.StartsWith("sell exp 11/30→12/01 · buy +2, sell 0 · curve Δ", note);
+	}
+
+	[Fact]
 	public void ClassifyScoredComparison_OppositeSideAtShortStrikeAtScoreTie_ReturnsAtmTie()
 	{
 		var live = MakeProposal("LongDiagonal", [
@@ -235,7 +254,7 @@ public class AIVerifyCommandTests
 	}
 
 	[Fact]
-	public void ClassifyScoredComparison_LongStrikeOneStepWithoutScoreTie_ReturnsStrikeShift()
+	public void ClassifyScoredComparison_LongStrikeOneStepWithoutScoreTie_ReturnsShift()
 	{
 		var live = MakeProposal("LongDiagonal", [
 			new VerifyLeg("buy", "SPY261211C00731000", 13.70m),
@@ -248,7 +267,7 @@ public class AIVerifyCommandTests
 
 		var (verdict, _) = AIVerifyCommand.ClassifyScoredComparison(live, bt, strikeStep: 1m, riskFreeRate: 0.04);
 
-		Assert.Equal(VerifyVerdict.StrikeShift, verdict);
+		Assert.Equal(VerifyVerdict.Shift, verdict);
 	}
 
 	[Fact]
@@ -343,7 +362,7 @@ public class AIVerifyCommandTests
 
 		var (verdict, note) = AIVerifyCommand.ClassifyScoredComparison(live, bt, strikeStep: 1m, riskFreeRate: CurveRate);
 
-		Assert.Equal(VerifyVerdict.StrikeShift, verdict);
+		Assert.Equal(VerifyVerdict.Shift, verdict);
 		Assert.StartsWith("buy -8, sell -1 · curve Δ", note);
 		Assert.True(AIVerifyCommand.CurveGap(live, bt, CurveRate) > AIVerifyCommand.CurveMatchTolerance);
 	}
@@ -373,16 +392,15 @@ public class AIVerifyCommandTests
 	}
 
 	[Fact]
-	public void PickScoredLive_PrefersAPlaceablePickAndFallsBackToABlockedOne()
+	public void PickScoredLive_TakesTheTopScoreAtTheFirstMinute()
 	{
 		var legs = new List<VerifyLeg> { new("buy", "SPY261211C00731000", 13.70m) };
-		var blocked0930 = MakeProposal("LongDiagonal", legs, timestamp: new DateTime(2026, 11, 18, 9, 30, 40)) with { Qty = 0, BlockedReason = "cash reserve" };
-		var placed1035 = MakeProposal("LongDiagonal", legs, timestamp: new DateTime(2026, 11, 18, 10, 35, 0));
+		var low0930 = MakeProposal("LongDiagonal", legs, finalScore: 0.0008m, timestamp: new DateTime(2026, 11, 18, 9, 30, 40));
+		var top0930 = MakeProposal("LongDiagonal", legs, finalScore: 0.0011m, timestamp: new DateTime(2026, 11, 18, 9, 30, 41));
+		var higher1035 = MakeProposal("LongDiagonal", legs, finalScore: 0.0030m, timestamp: new DateTime(2026, 11, 18, 10, 35, 0));
 
-		Assert.Same(placed1035, AIVerifyCommand.PickScoredLive([blocked0930, placed1035]));
-		Assert.Same(blocked0930, AIVerifyCommand.PickScoredLive([blocked0930]));
-		Assert.True(blocked0930.Blocked);
-		Assert.False(placed1035.Blocked);
+		Assert.Same(top0930, AIVerifyCommand.PickScoredLive([low0930, top0930, higher1035]));
+		Assert.Null(AIVerifyCommand.PickScoredLive([]));
 	}
 
 	[Fact]
@@ -407,48 +425,6 @@ public class AIVerifyCommandTests
 		Assert.True(AIVerifyCommand.ScoresTie(0.00076m, 0.00070m));   // same legs, feed noise (~8%)
 		Assert.False(AIVerifyCommand.ScoresTie(0.00070m, 0.00110m));  // 36% apart: no absolute floor rescues it
 		Assert.False(AIVerifyCommand.ScoresTie(null, 0.001m));
-	}
-
-	[Fact]
-	public void FromOpenFill_MapsTheBacktestPickToASlippedReplayOpen()
-	{
-		var bt = MakeBtOpen("LongDiagonal", [
-			new BacktestLegFill("SPY261123C00734000", Side.Sell, 1, 4.59m),
-			new BacktestLegFill("SPY261211C00733000", Side.Buy, 1, 13.20m)
-		], spot: 732.00m, finalScore: 0.05200m);
-
-		var open = FillsReplayLoader.FromOpenFill(bt);
-
-		Assert.Equal(bt.Date, open.OpenEt);
-		Assert.Equal(OpenStructureKind.LongDiagonal, open.StructureKind);
-		Assert.True(open.ApplySlippage);   // booked like the normal backtest's own open
-		Assert.Equal([("sell", "SPY261123C00734000", 4.59m), ("buy", "SPY261211C00733000", 13.20m)], open.Legs.Select(l => (l.Action, l.Symbol, l.PricePerShare!.Value)));
-		Assert.Throws<ArgumentException>(() => FillsReplayLoader.FromOpenFill(bt with { Kind = BacktestFillKind.Close }));
-	}
-
-	[Fact]
-	public void PathDelta_IsBtMinusLiveOnlyWhenBothPicksWereFollowed()
-	{
-		var row = new VerifyRow(new DateOnly(2026, 11, 18), null, null, null, null, VerifyVerdict.StrikeShift, "",
-			BacktestPickPnl: new PathPnl(67.90m, true, null, null), LivePickPnl: new PathPnl(49.90m, true, null, null));
-
-		Assert.Equal(18.00m, AIVerifyRenderer.PathDelta(row));
-		Assert.Null(AIVerifyRenderer.PathDelta(row with { LivePickPnl = null }));
-	}
-
-	[Fact]
-	public void MarkCommand_PricesBothTradesAtTheGivenSizeSellFirst()
-	{
-		var live = MakeProposal("LongDiagonal", [
-			new VerifyLeg("buy", "SPY261211C00731000", 13.70m),
-			new VerifyLeg("sell", "SPY261123C00732000", 4.93m)
-		]) with { LegQuotes = new Dictionary<string, LiveLegQuote> { ["SPY261211C00731000"] = new(13.60m, 13.80m), ["SPY261123C00732000"] = new(4.90m, 4.96m) } };
-		var bt = MakeBtOpen("LongDiagonal", [
-			new BacktestLegFill("SPY261211C00733000", Side.Buy, 1, 13.20m),
-			new BacktestLegFill("SPY261123C00734000", Side.Sell, 1, 4.59m)
-		]);
-
-		Assert.Equal("wa analyze trade \"sell:SPY261123C00732000:7@4.93,buy:SPY261211C00731000:7@13.70;sell:SPY261123C00734000:7@4.59,buy:SPY261211C00733000:7@13.20\" --compare", AIVerifyRenderer.MarkCommand(live, bt, lots: 7));
 	}
 
 	[Fact]

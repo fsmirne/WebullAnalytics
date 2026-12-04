@@ -63,4 +63,40 @@ public class BacktestResultClassificationTests
 		Assert.NotNull(survivorKey);
 		Assert.Equal(lineage, book.LineageFor(survivorKey!));   // the book's map is the only way to recover the survivor's lineage
 	}
+
+	[Fact]
+	public void Lifecycles_CarryOpenQtyAndPnlIncludingTheWindowEndMark()
+	{
+		var fills = new[]
+		{
+			Fill(1, BacktestFillKind.Open, -1_000m, new DateTime(2026, 7, 16, 9, 30, 0)),
+			Fill(1, BacktestFillKind.Open, -1_000m, new DateTime(2026, 7, 16, 10, 0, 0)),   // add-to-held: a second Open on the lineage
+			Fill(1, BacktestFillKind.Close, 2_300m, new DateTime(2026, 7, 17, 11, 0, 0)),
+			Fill(2, BacktestFillKind.Open, -500m, new DateTime(2026, 7, 20, 9, 30, 0)),
+		};
+		var result = Result(fills, new Dictionary<long, decimal> { [2] = 450m });
+
+		Assert.Equal(new[] { (new DateTime(2026, 7, 16, 9, 30, 0), 2, 300m, false), (new DateTime(2026, 7, 20, 9, 30, 0), 1, -50m, true) },
+			result.Lifecycles().Select(l => (l.Open.Date, l.Qty, l.Pnl, l.OpenAtEnd)));
+	}
+
+	[Fact]
+	public void ClosedLifecycleStats_CountsAScratchAsALossAndSkipsOpenLineages()
+	{
+		var fills = new[]
+		{
+			Fill(1, BacktestFillKind.Open, -1_000m, new DateTime(2026, 7, 16, 9, 30, 0)), Fill(1, BacktestFillKind.Close, 1_300m, new DateTime(2026, 7, 17, 9, 30, 0)),
+			Fill(2, BacktestFillKind.Open, -1_000m, new DateTime(2026, 7, 17, 9, 30, 0)), Fill(2, BacktestFillKind.Close, 900m, new DateTime(2026, 7, 18, 9, 30, 0)),
+			Fill(3, BacktestFillKind.Open, -1_000m, new DateTime(2026, 7, 18, 9, 30, 0)), Fill(3, BacktestFillKind.Close, 1_000m, new DateTime(2026, 7, 19, 9, 30, 0)),
+			Fill(4, BacktestFillKind.Open, -1_000m, new DateTime(2026, 7, 20, 9, 30, 0)),
+		};
+		var stats = Result(fills, new Dictionary<long, decimal> { [4] = 5_000m }).ClosedLifecycleStats()!;
+
+		Assert.Equal((1, 2), (stats.Wins, stats.Losses));
+		Assert.Equal(300m, stats.AvgWin);
+		Assert.Equal(-50m, stats.AvgLoss);
+		Assert.Equal(200m / 3m, stats.Expectancy);   // (300 - 100 + 0) / 3
+		Assert.Equal("3.00", stats.ProfitFactorDisplay);
+		Assert.Null(Result([], new Dictionary<long, decimal>()).ClosedLifecycleStats());
+	}
 }

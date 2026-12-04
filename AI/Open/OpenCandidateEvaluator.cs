@@ -840,8 +840,11 @@ internal sealed class OpenCandidateEvaluator
 	}
 
 	/// <summary>Account cash left to open with once the configured cash reserve is set aside.</summary>
-	internal static decimal FreeCash(AIConfig config, EvaluationContext ctx) =>
-		Math.Max(0m, ctx.AccountCash - CashReserveHelper.ComputeReserve(config.CashReserve.Mode, config.CashReserve.Value, ctx.AccountValue));
+	internal static decimal FreeCash(AIConfig config, EvaluationContext ctx) => FreeCash(config, ctx.AccountCash, ctx.AccountValue);
+
+	/// <summary>Account cash left to open with once the configured cash reserve is set aside.</summary>
+	internal static decimal FreeCash(AIConfig config, decimal accountCash, decimal accountValue) =>
+		Math.Max(0m, accountCash - CashReserveHelper.ComputeReserve(config.CashReserve.Mode, config.CashReserve.Value, accountValue));
 
 	internal static OpenProposal ApplyCashSizing(OpenProposal p, decimal freeCash, decimal accountValue, OpenerConfig cfg, decimal bias, decimal sizingScalar = 1m)
 	{
@@ -852,6 +855,24 @@ internal sealed class OpenCandidateEvaluator
 		if (p.CapitalAtRiskPerContract < 0.01m)
 			return p with { Rationale = CandidateScorer.BuildRationale(p, bias, cfg) };
 
+		var (maxQty, blockedDetail) = SizeQty(p.CapitalAtRiskPerContract, freeCash, accountValue, cfg, sizingScalar);
+		var updated = maxQty >= 1
+			? p with { Qty = maxQty, Legs = ScaleLegs(p.Legs, maxQty) }
+			: p with { Qty = 0, CashReserveBlocked = true, CashReserveDetail = blockedDetail };
+		return updated with
+		{
+			Rationale = CandidateScorer.BuildRationale(updated, bias, cfg),
+			Fingerprint = CandidateScorer.ComputeFingerprint(updated.Ticker, updated.StructureKind, updated.Legs, updated.Qty)
+		};
+	}
+
+	/// <summary>The opener's contract count for a trade risking <paramref name="capitalAtRiskPerContract"/>, with the reason when it is
+	/// zero. Shared by the opener (<see cref="ApplyCashSizing"/>) and the backtest's proposal replay, which sizes a live pick from its own
+	/// book: one sizing rule, so a replayed pick and a backtest pick size the same way on the same account.</summary>
+	internal static (int Qty, string? BlockedDetail) SizeQty(decimal capitalAtRiskPerContract, decimal freeCash, decimal accountValue, OpenerConfig cfg, decimal sizingScalar = 1m)
+	{
+		if (capitalAtRiskPerContract < 0.01m) return (0, $"capital at risk ${capitalAtRiskPerContract:F2} per contract is not sizable");
+
 		// Three caps on qty:
 		//   1) free cash: can't risk more than we have
 		//   2) hard contract count (MaxQtyPerProposal): protects against degenerate ultra-cheap structures
@@ -861,45 +882,28 @@ internal sealed class OpenCandidateEvaluator
 		// Sandbox accounts report cash balances in the quadrillions, so the unbounded floor can exceed
 		// Int32.MaxValue before MaxQtyPerProposal clamps it. Saturate at int.MaxValue to keep the cast
 		// safe — the downstream Math.Min(..., MaxQtyPerProposal) drives the final qty either way.
-		var cashCap = SaturatingFloorToInt(freeCash / p.CapitalAtRiskPerContract);
+		var cashCap = SaturatingFloorToInt(freeCash / capitalAtRiskPerContract);
 		// Risk budget = the smaller of (account-pct cap) and (absolute dollar cap). The dollar cap
 		// stops compounding from inflating position sizes into seven-figure single-trade bets after
 		// a few good months. Zero on the dollar cap means "no absolute limit" (pct-only).
 		var pctBudget = accountValue * cfg.MaxRiskPctPerProposal;
 		var dollarBudget = cfg.MaxDollarRiskPerProposal > 0m ? cfg.MaxDollarRiskPerProposal : decimal.MaxValue;
 		var riskBudget = Math.Min(pctBudget, dollarBudget);
-		var riskCap = riskBudget > 0m ? SaturatingFloorToInt(riskBudget / p.CapitalAtRiskPerContract) : 0;
+		var riskCap = riskBudget > 0m ? SaturatingFloorToInt(riskBudget / capitalAtRiskPerContract) : 0;
 		var maxQty = Math.Min(Math.Min(cashCap, riskCap), cfg.MaxQtyPerProposal);
 		// Layer-3 sizing scalar: applied AFTER every hard cap (it can only shrink, never exceed a cap) and
 		// floored at 1 lot when the caps themselves allowed one — a 0.75× must not zero a 1-lot account.
 		if (sizingScalar != 1m && maxQty >= 1)
 			maxQty = Math.Max(1, SaturatingFloorToInt(maxQty * sizingScalar));
+		if (maxQty >= 1) return (maxQty, null);
 
-		OpenProposal updated;
-		if (maxQty >= 1)
-		{
-			updated = p with { Qty = maxQty, Legs = ScaleLegs(p.Legs, maxQty) };
-		}
-		else
-		{
-			var binding = cashCap < 1 ? "cash" : (riskCap < 1 ? "risk-budget" : "qty-cap");
-			var budgetSource = riskBudget == dollarBudget && cfg.MaxDollarRiskPerProposal > 0m
-				? $"${cfg.MaxDollarRiskPerProposal:F0} dollar cap"
-				: $"{cfg.MaxRiskPctPerProposal:P0} of ${accountValue:F0}";
-			updated = p with
-			{
-				Qty = 0,
-				CashReserveBlocked = true,
-				CashReserveDetail = binding == "risk-budget"
-					? $"risk budget ${riskBudget:F0} ({budgetSource}) below ${p.CapitalAtRiskPerContract:F0} per contract"
-					: $"free ${freeCash:F0}, requires ${p.CapitalAtRiskPerContract:F0} per contract"
-			};
-		}
-		return updated with
-		{
-			Rationale = CandidateScorer.BuildRationale(updated, bias, cfg),
-			Fingerprint = CandidateScorer.ComputeFingerprint(updated.Ticker, updated.StructureKind, updated.Legs, updated.Qty)
-		};
+		var binding = cashCap < 1 ? "cash" : (riskCap < 1 ? "risk-budget" : "qty-cap");
+		var budgetSource = riskBudget == dollarBudget && cfg.MaxDollarRiskPerProposal > 0m
+			? $"${cfg.MaxDollarRiskPerProposal:F0} dollar cap"
+			: $"{cfg.MaxRiskPctPerProposal:P0} of ${accountValue:F0}";
+		return (0, binding == "risk-budget"
+			? $"risk budget ${riskBudget:F0} ({budgetSource}) below ${capitalAtRiskPerContract:F0} per contract"
+			: $"free ${freeCash:F0}, requires ${capitalAtRiskPerContract:F0} per contract");
 	}
 
 	private static IReadOnlyList<ProposalLeg> ScaleLegs(IReadOnlyList<ProposalLeg> legs, int qty) =>

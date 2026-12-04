@@ -145,6 +145,14 @@ internal static class AIContext
 	/// <summary>One labeled config layer: the human label ("base", "SPY", "SPY.DC") and its absolute path.</summary>
 	internal readonly record struct ConfigLayer(string Label, string AbsPath);
 
+	/// <summary>One warning per config layer last written after <paramref name="since"/> began: a run that replays the window with today's config
+	/// judges the days before that write against settings the live watch may not have been running.</summary>
+	internal static IEnumerable<string> ConfigDriftWarnings(AISubcommandSettings settings, DateTime since) =>
+		(ResolveLayers(settings, out _, out _) ?? [])
+			.Select(l => (Name: Path.GetFileName(l.AbsPath), Modified: File.GetLastWriteTime(l.AbsPath)))
+			.Where(l => l.Modified > since.Date)
+			.Select(l => $"{l.Name} was modified {l.Modified:yyyy-MM-dd HH:mm}, inside the window: days before then are replayed with today's config, which the live watch may not have been running.");
+
 	/// <summary>Resolves the ordered list of existing config-layer files for a run (base ? ticker ? strategy),
 	/// the same way <see cref="ResolveConfig"/> loads them — so the inspector reflects exactly what runs.
 	/// Returns null (with a stderr message) when the ticker, a base/ticker file, or the strategy is missing.</summary>
@@ -767,7 +775,7 @@ internal sealed class AIBacktestSettings : AISingleTickerSubcommandSettings
 	public bool BookCmd { get; set; }
 
 	[CommandOption("--replay")]
-	[Description("Replay mode: skip the opener and seed the book from the live proposal log (data/ai-proposals.<TICKER>.<strategy>.jsonl). Per trading day, the first non-informational open proposal recorded at/after 09:30 ET books at its recorded qty and vendor-quote submit price (tick-rounded like the auto-executor's limit; no entry slippage or re-pricing) — then the management rules, intraday triggers, and expiry settlement run as normal. Reconstructs what the live/simulated opener actually proposed over [[--since, --until]]; combine with --book-cmd for the matching `wa report` line.")]
+	[Description("Replay mode: skip the opener and seed the book from the live proposal log (data/ai-proposals.<TICKER>.<strategy>.jsonl). Each watch tick's top non-informational open proposal at/after 09:30 ET is a live pick; each day books its first pick this run's book can size, at its recorded time and vendor-quote submit price (tick-rounded like the auto-executor's limit; no entry slippage or re-pricing), sized by the opener's sizing rule from this book (--starting-cash; the recorded qty was sized from the real account, so it is not used, and a pick that account could not size can still trade here) — then the management rules, intraday triggers, and expiry settlement run as normal. Reconstructs the live opener's picks over [[--since, --until]]; combine with --book-cmd for the matching `wa report` line.")]
 	public bool Replay { get; set; }
 
 	[CommandOption("--opens <FILLS>")]
@@ -835,7 +843,7 @@ internal sealed class AIBacktestSettings : AISingleTickerSubcommandSettings
 	public decimal? TpPctOverride { get; set; }
 
 	[CommandOption("--lots <N>")]
-	[Description("Fixed contracts per trade (sizing-neutral). Every open trades exactly N contracts and the cash/reserve gates are bypassed, so terminal P&L is the additive sum of per-trade results instead of a compounding curve — use this to measure per-trade edge (expectancy, profit factor) without the position-sizing feedback loop. Also OVERRIDES the recorded quantity under --replay (which otherwise opens at the live proposal's size), so a replay run can be compared per-lot / at a fixed size against a normal backtest. Omit for normal equity-scaled sizing (or, under --replay, the live-recorded size).")]
+	[Description("Fixed contracts per trade (sizing-neutral). Every open trades exactly N contracts and the cash/reserve gates are bypassed, so terminal P&L is the additive sum of per-trade results instead of a compounding curve — use this to measure per-trade edge (expectancy, profit factor) without the position-sizing feedback loop. Applies to --replay and --opens too. Omit for normal equity-scaled sizing.")]
 	public int? Lots { get; set; }
 
 	[CommandOption("--cross <FRACTION>")]
@@ -1001,7 +1009,7 @@ internal sealed class AIBacktestCommand : AsyncCommand<AIBacktestSettings>
 				return 1;
 			}
 			replayOpens = loadedOpens;
-			AnsiConsole.MarkupLine($"[cyan]Proposal replay:[/] {loadedOpens.Count} open(s) from {Markup.Escape(proposalPath)} — opener disabled, entries at recorded submit prices.");
+			AnsiConsole.MarkupLine($"[cyan]Proposal replay:[/] live picks on {loadedOpens.Select(o => o.OpenEt.Date).Distinct().Count()} day(s) from {Markup.Escape(proposalPath)} — opener disabled, entries at recorded submit prices, sized from this book (each day books its first pick the book can size).");
 		}
 		else if (settings.OpensPath != null)
 		{
@@ -1018,105 +1026,10 @@ internal sealed class AIBacktestCommand : AsyncCommand<AIBacktestSettings>
 		}
 
 		// Backtest is offline — the caches MUST already cover [since, until]. Run `wa ai history <ticker>` first.
-		var bars = new Backtest.HistoricalBarCache(offline: true);
-
-		if (!await bars.HasCoverageAsync(config.Ticker, since, until, cancellation))
-		{
-			Console.Error.WriteLine($"Error: missing bar history for {config.Ticker} in [{since:yyyy-MM-dd} → {until:yyyy-MM-dd}]. Run: wa ai history {config.Ticker}");
-			return 1;
-		}
-		// VIX-driven tickers (SPX family) need a VIX bar history for ATM IV and a CBOE SMILE history
-		// for per-day smile scaling. VIX1D (=1 DTE) and VIX9D (=9 DTE) anchor short-dated ATM IV at
-		// the appropriate term. All ride along with the strategy ticker's history command
-		// (wa ai history SPXW/SPX/XSP/SPY pulls VIX, VIX1D, VIX9D, and SMILE).
-		var vixDriven = new[] { "SPY", "SPX", "SPXW", "XSP" };
-		var smile = new Backtest.SmileIndexCache(offline: true);
-		if (vixDriven.Contains(config.Ticker, StringComparer.OrdinalIgnoreCase))
-		{
-			if (!await bars.HasCoverageAsync("VIX", since, until, cancellation))
-			{
-				Console.Error.WriteLine($"Error: missing VIX history in [{since:yyyy-MM-dd} → {until:yyyy-MM-dd}]. Run: wa ai history {settings.Ticker}");
-				return 1;
-			}
-			if (!await bars.HasCoverageAsync("VIX9D", since, until, cancellation))
-			{
-				Console.Error.WriteLine($"Error: missing VIX9D history in [{since:yyyy-MM-dd} → {until:yyyy-MM-dd}]. Run: wa ai history {settings.Ticker}");
-				return 1;
-			}
-			// VIX1D launched 2023-04-24. For windows that start before that date, partial coverage is
-			// expected — the IV provider falls back to VIX9D / VIX for missing dates. Warn loudly so
-			// the user knows their pre-launch backtest is using a longer-term anchor than ideal, but
-			// don't fail the run. Inside the launch window, treat missing data as a cache problem.
-			var vix1DLaunch = new DateTime(2023, 4, 24);
-			var vix1DWindowStart = since < vix1DLaunch ? vix1DLaunch : since;
-			if (vix1DWindowStart <= until && !await bars.HasCoverageAsync("VIX1D", vix1DWindowStart, until, cancellation))
-			{
-				Console.Error.WriteLine($"Warning: missing VIX1D history in [{vix1DWindowStart:yyyy-MM-dd} → {until:yyyy-MM-dd}]. 0DTE pricing will fall back to VIX9D. Run: wa ai history {settings.Ticker}");
-			}
-			if (!await smile.HasCoverageAsync(since, until, cancellation))
-			{
-				Console.Error.WriteLine($"Error: missing CBOE SMILE history in [{since:yyyy-MM-dd} → {until:yyyy-MM-dd}]. Run: wa ai history {settings.Ticker}");
-				return 1;
-			}
-		}
-
-		var closes = new Replay.HistoricalPriceCache(bars);
-		var ivProvider = new Backtest.BacktestIVProvider(bars, ivHvPremium: settings.IvHvPremium, smileEnabled: settings.Smile == "static", smile: smile);
-		// Historical dividend schedules (data/dividends/<TICKER>.csv, populated by `wa ai history`) make the
-		// parametric reprice dividend-aware, matching the live feed. Offline read; absent files
-		// (non-payers, index roots) leave that root unadjusted. Built over the full ticker set so any
-		// hypothetical/secondary root the opener touches is covered.
-		var dividends = new Backtest.HistoricalDividendCache(offline: true);
-		var dividendsByRoot = await dividends.BuildScheduleMapAsync(config.TickerSet(), cancellation);
-		// Historical ^IRX closes (data/rates/IRX.csv, populated by `wa ai history`) — the runner pins
-		// OptionMath.RiskFreeRate to the prior close per trading day, so IV back-solves and scorer BS
-		// price at the rate that actually prevailed instead of a hardcoded constant.
-		var rateHistory = await new Backtest.HistoricalRateCache(offline: true).GetAsync(cancellation);
-		if (rateHistory.Count == 0)
-			Console.Error.WriteLine("Warning: no historical risk-free rates at data/rates/IRX.csv (run `wa ai history` to populate) — the whole window prices at the compile-time default rate.");
-		// Per-day full-chain OI (data/oi) — makes the GEX / max-pain factors computable in the backtest.
-		var oiCache = new Backtest.ChainSnapshotOiCache();
-		// Price foundation = real minute NBBO (data/quotes). The parametric source (BS + IV + smile, NO
-		// captured-bar overlay) answers ONLY the counterfactual reprices real NBBO can't — intraday SL/TP
-		// brackets and the profit projector price legs at a hypothetical spot. It is never a price foundation.
-		var parametric = new Backtest.BacktestQuoteSource(bars, ivProvider, dividendsByRoot: dividendsByRoot, oiCache: oiCache);
-		// A strictly-0DTE strategy only ever queries same-day-expiry quotes, so the store can skip parsing
-		// the 45DTE?1DTE tail that shares each expiry file (a big cold-load win for SPY, whose files carry
-		// the QuickDC/DC chain). Safe only when every enabled structure is 0DTE AND no roll-to-future rule
-		// is active (a roll could otherwise query a later expiry the filter would have dropped).
-		var sameDayExpiryOnly = config.Opener.Structures.MaxDteAcrossEnabled() == 0
-			&& !config.Rules.DefensiveRoll.Enabled
-			&& !config.Rules.RollShortOnExpiry.Enabled
-			&& !(config.Rules.CloseBeforeShortExpiry.Enabled && config.Rules.CloseBeforeShortExpiry.RollPastBreakEven);
-		// Replayed legs come from the log, not the enabled-structure config — the filter is only safe when
-		// every replayed leg actually expires on its own open date.
-		if (replayOpens != null)
-			sameDayExpiryOnly = sameDayExpiryOnly && replayOpens.All(o => o.Legs.All(l => ParsingHelpers.ParseOptionSymbol(l.Symbol)?.ExpiryDate.Date == o.OpenEt.Date));
-		// SQLite is the only quote store. --quote-db overrides the path; otherwise the canonical data/quotes.db.
-		var quoteDbPath = settings.QuoteDb ?? Program.ResolvePath("data/quotes.db");
-		if (!File.Exists(quoteDbPath))
-		{
-			Console.Error.WriteLine($"Error: SQLite quote store not found at '{quoteDbPath}'. Build it with scripts/import_quotes_sqlite.py; the daily backfill (scripts/daily_backfill.sh) keeps it current.");
-			return 1;
-		}
-		var quoteStore = new Backtest.QuoteStoreCache(quoteDbPath, since: since, until: until, sameDayExpiryOnly: sameDayExpiryOnly);
-		// Real minute NBBO is the only fill foundation (parametric covers counterfactuals only), so an empty
-		// window prices nothing and silently reports no fills — indistinguishable from "the strategy declined
-		// to trade". Warn explicitly: the usual cause is running --since <today> before the evening backfill
-		// (scripts/daily_backfill.sh, ~19:00 ET) has landed the day's quotes.
-		if (!quoteStore.HasAnyQuoteInWindow(config.Ticker, since, until))
-			Console.Error.WriteLine($"Warning: no real NBBO quotes for {config.Ticker} in [{since:yyyy-MM-dd} → {until:yyyy-MM-dd}] (data/quotes) — the backtest will price nothing and report no fills. The evening backfill (scripts/daily_backfill.sh) lands the current day's quotes after ~19:00 ET; re-run once it has completed.");
-		// One disk-only minute-bar cache shared by the runner (tape, minute walks) and the quote source (its default
-		// spot at the book instant), so both read the same bars.
-		var intradayBars = new Replay.IntradayBarCache(Backtest.BacktestRunner.NoopIntradayFetcher);
-		Backtest.IBacktestQuoteSource quotes = new Backtest.QuotesQuoteSource(
-			bars, quoteStore, parametric, dividendsByRoot: dividendsByRoot, oiCache: oiCache,
-			openerConfig: config.Opener, defaultIv: config.Indicators.IvDefaultPct, strikeStep: config.Indicators.StrikeStep, intradayBars: intradayBars);
-
+		var env = await Backtest.BacktestEnvironment.LoadAsync(config, since, until, settings.QuoteDb, settings.IvHvPremium, settings.Smile == "static", Backtest.BacktestEnvironment.SameDayExpiryOnly(config, replayOpens), cancellation);
+		if (env == null) return 1;
 		var feePerContract = settings.FeePerContract ?? Backtest.SimulatedBook.DefaultFeePerContractFor(settings.Ticker);
-		var book = new Backtest.SimulatedBook(settings.StartingCash, feePerContract, config.Opener.RealizedExpectancy);
-		var positions = new Backtest.BacktestPositionSource(book, quotes);
-		var runner = new Backtest.BacktestRunner(config, book, positions, quotes, bars, closes, settings.TopPerStep, oracle: settings.Oracle, profile: settings.Profile, fixedContracts: settings.Lots, pricingMode: settings.Pricing, cross: settings.Cross, scanStride: settings.ScanStride, cascadeCadenceMinutes: settings.Cadence, cascadeRecache: settings.Recache, dividendsByRoot: dividendsByRoot, splitStructures: settings.Split, replayOpens: replayOpens, rateHistory: rateHistory, intradayBars: intradayBars);
+		var runner = env.NewRunner(config, settings.StartingCash, feePerContract, settings.TopPerStep, settings.Lots, pricingMode: settings.Pricing, cross: settings.Cross, scanStride: settings.ScanStride, cascadeCadenceMinutes: settings.Cadence, cascadeRecache: settings.Recache, splitStructures: settings.Split, replayOpens: replayOpens, oracle: settings.Oracle, profile: settings.Profile);
 
 		AnsiConsole.MarkupLine($"[bold]Backtest:[/] {since:yyyy-MM-dd} → {until:yyyy-MM-dd} | ticker {Markup.Escape(config.Ticker)} | start ${settings.StartingCash:N0} | fee ${feePerContract}/contract | smile={settings.Smile} | fills={(settings.Cross.HasValue ? $"mid+{settings.Cross:0.##}×half-spread" : SuggestionPricing.Normalize(settings.Pricing))}{(settings.Replay ? " | [yellow]PROPOSAL REPLAY (opener off)[/]" : "")}{(settings.Oracle ? " | [yellow]ORACLE (lookahead)[/]" : "")}{(settings.Lots.HasValue ? $" | [yellow]FIXED {settings.Lots} lot(s) — no compounding[/]" : "")}");
 		AnsiConsole.WriteLine();
@@ -1126,38 +1039,10 @@ internal sealed class AIBacktestCommand : AsyncCommand<AIBacktestSettings>
 		var runStartedAt = DateTime.Now;
 		var runStopwatch = System.Diagnostics.Stopwatch.StartNew();
 
-		Backtest.BacktestResult result;
-		if (settings.Profile)
-		{
-			// --profile prints its own per-section timing inside the run; skip the bar so it isn't clobbered.
-			result = await runner.RunAsync(since, until, cancellation);
-		}
-		else
-		{
-			Backtest.BacktestResult? captured = null;
-			// The runner warns per position-day about quote-store gaps from deep inside the day loop; those
-			// writes would land mid-repaint and shred the bar. Buffer everything but the bar itself, and let
-			// it replay below once the bar has cleared and before the summary renders.
-			using (var deferral = ConsoleDeferral.Begin())
-			{
-				await deferral.Live.Progress()
-					.AutoClear(true)            // remove the bar once done; the summary table prints below
-					.HideCompleted(true)
-					.Columns(new SpinnerColumn(), new TaskDescriptionColumn(), new ProgressBarColumn(),
-							 new PercentageColumn(), new ElapsedTimeColumn())
-					.StartAsync(async ctx =>
-					{
-						var task = ctx.AddTask($"[green]Backtesting {Markup.Escape(config.Ticker)}[/]");
-						captured = await runner.RunAsync(since, until, cancellation, (doneDays, totalDays, day) =>
-						{
-							task.MaxValue = totalDays;
-							task.Value = doneDays;
-							task.Description = $"[green]Backtesting {Markup.Escape(config.Ticker)}[/] [grey]{day:yyyy-MM-dd}[/]";
-						});
-					});
-			}
-			result = captured!;
-		}
+		// --profile prints its own per-section timing inside the run; skip the bar so it isn't clobbered.
+		var result = settings.Profile
+			? await runner.RunAsync(since, until, cancellation)
+			: await Backtest.BacktestProgress.RunAsync(runner, $"[green]Backtesting {Markup.Escape(config.Ticker)}[/]", since, until, cancellation);
 		runStopwatch.Stop();
 		// Persist the fills BEFORE rendering: the run can take hours, and a summary-rendering failure used to throw away
 		// the whole ledger (both full-history DC2 runs on 2026-10-08 died in the summary after ~3 h and wrote nothing).

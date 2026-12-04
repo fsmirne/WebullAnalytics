@@ -18,27 +18,28 @@ public class ProposalReplayLoaderTests : IDisposable
 
 	/// <summary>An open record shaped like OpenProposalSink.SerializeRecord output. <paramref name="ts"/> carries an
 	/// explicit ET offset (-04:00) so the loader's ET conversion is machine-timezone-independent in tests.</summary>
-	private static string OpenRecord(string ts, string structure = "LongCalendar", int qty = 2, decimal finalScore = 0.5m, string? informational = null, bool blocked = false, string mode = "watch",
+	private static string OpenRecord(string ts, string structure = "LongCalendar", int qty = 2, decimal finalScore = 0.5m, string? informational = null, bool blocked = false, string mode = "watch", decimal? capitalAtRisk = 143m, int rank = 1,
 		string legsJson = "[{\"action\":\"sell\",\"symbol\":\"SPY   260715C00620000\",\"qty\":2},{\"action\":\"buy\",\"symbol\":\"SPY   260814C00620000\",\"qty\":2}]",
 		string quotesJson = "[{\"symbol\":\"SPY   260715C00620000\",\"bid\":0.90,\"ask\":0.92},{\"symbol\":\"SPY   260814C00620000\",\"bid\":2.33,\"ask\":2.34}]")
-		=> $"{{\"type\":\"open\",\"ts\":\"{ts}\",\"mode\":\"{mode}\",{(informational != null ? $"\"informational\":{informational}," : "")}\"ticker\":\"SPY\",\"strategy\":\"TEST\",\"structure\":\"{structure}\",\"legs\":{legsJson},\"qty\":{qty},\"finalScore\":{finalScore},\"cashReserveBlocked\":{(blocked ? "true" : "false")},\"diagnostic\":{{\"spotAtEvaluation\":620.5,\"probe\":{{\"legQuotes\":{quotesJson}}}}}}}";
+		=> $"{{\"type\":\"open\",\"ts\":\"{ts}\",\"mode\":\"{mode}\",\"rank\":{rank},{(informational != null ? $"\"informational\":{informational}," : "")}\"ticker\":\"SPY\",\"strategy\":\"TEST\",\"structure\":\"{structure}\",\"legs\":{legsJson},\"qty\":{qty},{(capitalAtRisk.HasValue ? $"\"capitalAtRisk\":{capitalAtRisk.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)}," : "")}\"finalScore\":{finalScore},\"cashReserveBlocked\":{(blocked ? "true" : "false")},\"diagnostic\":{{\"spotAtEvaluation\":620.5,\"probe\":{{\"legQuotes\":{quotesJson}}}}}}}";
 
 	[Fact]
-	public void SelectsFirstQualifyingRecordPerDayAtOrAfter0930()
+	public void ReturnsEachTicksTopPickAtOrAfter0930InTimeOrder()
 	{
 		File.WriteAllLines(_path, new[]
 		{
-			OpenRecord("2026-07-15T09:15:00.0000000-04:00", finalScore: 0.9m),   // pre-market — never placed
-			OpenRecord("2026-07-15T09:31:02.0000000-04:00", qty: 3),             // first RTH tick — the day's pick
-			OpenRecord("2026-07-15T09:32:02.0000000-04:00", qty: 7),             // later tick — ignored
-			OpenRecord("2026-07-16T10:05:00.0000000-04:00", qty: 1),             // next day — its own pick
+			OpenRecord("2026-07-15T09:15:00.0000000-04:00", finalScore: 0.9m),            // pre-market — never placed
+			OpenRecord("2026-07-15T09:31:02.0000000-04:00", capitalAtRisk: 150m),          // first RTH tick's top pick
+			OpenRecord("2026-07-15T09:31:02.1000000-04:00", capitalAtRisk: 90m, rank: 2),  // the tick's runner-up — never placed
+			OpenRecord("2026-07-15T09:32:02.0000000-04:00", capitalAtRisk: 170m),          // next tick: the fallback when the first cannot be sized
+			OpenRecord("2026-07-16T10:05:00.0000000-04:00"),                               // next day — its own picks
 		});
 		var (opens, warnings) = ProposalReplayLoader.Load(_path, Since, Until, new OpenerConfig { MinScoreToOpen = 0.1m });
 		Assert.Empty(warnings);
-		Assert.Equal(2, opens.Count);
-		Assert.Equal(new DateTime(2026, 7, 15, 9, 31, 2), opens[0].OpenEt);
-		Assert.Equal(3, opens[0].Qty);
-		Assert.Equal(new DateTime(2026, 7, 16, 10, 5, 0), opens[1].OpenEt);
+		Assert.Equal(new[] { (new DateTime(2026, 7, 15, 9, 31, 2), 150m), (new DateTime(2026, 7, 15, 9, 32, 2), 170m), (new DateTime(2026, 7, 16, 10, 5, 0), 143m) },
+			opens.Select(o => (o.OpenEt, o.CapitalAtRiskPerContract!.Value)));
+		Assert.Null(opens[0].Qty);   // sized from the replaying book, never at the real account's recorded qty
+		Assert.All(opens[0].Legs, l => Assert.Equal(1, l.Qty));
 	}
 
 	[Fact]
@@ -47,13 +48,12 @@ public class ProposalReplayLoaderTests : IDisposable
 		// 2026-10-08's shape: DC2 (latestEntryTimeEt 11:00) logged qualifying proposals at 13:04 that watch never submitted.
 		File.WriteAllLines(_path, new[]
 		{
-			OpenRecord("2026-07-15T09:31:00.0000000-04:00", mode: "scan", qty: 9),   // a manual `wa ai scan` look — never auto-placed
-			OpenRecord("2026-07-15T13:04:52.0000000-04:00", qty: 5),                 // past the 11:00 cutoff — display-only live
-			OpenRecord("2026-07-16T10:59:00.0000000-04:00", qty: 6),                 // inside the window — the day's pick
+			OpenRecord("2026-07-15T09:31:00.0000000-04:00", mode: "scan"),   // a manual `wa ai scan` look — never auto-placed
+			OpenRecord("2026-07-15T13:04:52.0000000-04:00"),                 // past the 11:00 cutoff — display-only live
+			OpenRecord("2026-07-16T10:59:00.0000000-04:00"),                 // inside the window — the day's pick
 		});
 		var (opens, _) = ProposalReplayLoader.Load(_path, Since, Until, new OpenerConfig { MinScoreToOpen = 0.1m, LatestEntryTimeEt = "11:00" });
-		var open = Assert.Single(opens);
-		Assert.Equal((new DateTime(2026, 7, 16, 10, 59, 0), 6), (open.OpenEt, open.Qty));
+		Assert.Equal(new DateTime(2026, 7, 16, 10, 59, 0), Assert.Single(opens).OpenEt);
 	}
 
 	[Fact]
@@ -61,27 +61,38 @@ public class ProposalReplayLoaderTests : IDisposable
 	{
 		File.WriteAllLines(_path, new[]
 		{
-			OpenRecord("2026-07-15T10:14:00.0000000-04:00", qty: 2),
-			OpenRecord("2026-07-15T10:15:00.0000000-04:00", qty: 3),   // the window is inclusive at both ends
+			OpenRecord("2026-07-15T10:14:00.0000000-04:00"),
+			OpenRecord("2026-07-15T10:15:00.0000000-04:00"),   // the window is inclusive at both ends
 		});
 		var (opens, _) = ProposalReplayLoader.Load(_path, Since, Until, new OpenerConfig { MinScoreToOpen = 0.1m, EarliestEntryTimeEt = "10:15" });
-		Assert.Equal(3, Assert.Single(opens).Qty);
+		Assert.Equal(new DateTime(2026, 7, 15, 10, 15, 0), Assert.Single(opens).OpenEt);
 	}
 
 	[Fact]
-	public void SkipsInformationalBlockedAndBelowGateRecords()
+	public void SkipsInformationalAndBelowGateRecordsButNotOnesTheAccountCouldNotSize()
 	{
 		File.WriteAllLines(_path, new[]
 		{
 			OpenRecord("2026-07-15T09:31:00.0000000-04:00", informational: "true", finalScore: 0.9m),  // flagged informational
-			OpenRecord("2026-07-15T09:31:01.0000000-04:00", blocked: true),                            // cash-reserve blocked
-			OpenRecord("2026-07-15T09:31:02.0000000-04:00", finalScore: 0.05m),                        // legacy record (no flag) below gate
-			OpenRecord("2026-07-15T09:31:03.0000000-04:00", qty: 0),                                   // unsizeable
-			OpenRecord("2026-07-15T09:31:04.0000000-04:00", qty: 4),                                   // the actual pick
+			OpenRecord("2026-07-15T09:31:01.0000000-04:00", finalScore: 0.05m),                        // legacy record (no flag) below gate
+			OpenRecord("2026-07-15T09:31:02.0000000-04:00", blocked: true, qty: 0),                    // the real account could not size it: still a pick
+			OpenRecord("2026-07-16T09:31:00.0000000-04:00", qty: 0),                                   // sized to 0 contracts: still a pick
 		});
 		var (opens, _) = ProposalReplayLoader.Load(_path, Since, Until, new OpenerConfig { MinScoreToOpen = 0.1m });
-		var open = Assert.Single(opens);
-		Assert.Equal(4, open.Qty);
+		Assert.Equal(new[] { new DateTime(2026, 7, 15, 9, 31, 2), new DateTime(2026, 7, 16, 9, 31, 0) }, opens.Select(o => o.OpenEt));
+	}
+
+	[Fact]
+	public void APickWithNoCapitalAtRiskWarnsAndReplaysNothingThatDay()
+	{
+		File.WriteAllLines(_path, new[]
+		{
+			OpenRecord("2026-07-15T09:31:00.0000000-04:00", capitalAtRisk: null),
+			OpenRecord("2026-07-15T09:32:00.0000000-04:00"),   // live would not have reached it: the day replays nothing after the bad pick
+		});
+		var (opens, warnings) = ProposalReplayLoader.Load(_path, Since, Until, new OpenerConfig { MinScoreToOpen = 0.1m });
+		Assert.Empty(opens);
+		Assert.Contains("capitalAtRisk", Assert.Single(warnings));
 	}
 
 	[Fact]
@@ -122,6 +133,20 @@ public class ProposalReplayLoaderTests : IDisposable
 	}
 
 	[Fact]
+	public void AnUnreplayableLaterPickEndsTheDaysPicksButKeepsEarlierOnes()
+	{
+		File.WriteAllLines(_path, new[]
+		{
+			OpenRecord("2026-07-15T09:31:00.0000000-04:00"),
+			OpenRecord("2026-07-15T09:32:00.0000000-04:00", structure: "NoSuchStructure"),
+			OpenRecord("2026-07-15T09:33:00.0000000-04:00"),
+		});
+		var (opens, warnings) = ProposalReplayLoader.Load(_path, Since, Until, new OpenerConfig { MinScoreToOpen = 0.1m });
+		Assert.Equal(new DateTime(2026, 7, 15, 9, 31, 0), Assert.Single(opens).OpenEt);
+		Assert.Contains("NoSuchStructure", Assert.Single(warnings));
+	}
+
+	[Fact]
 	public void IgnoresManagementRecordsAndOutOfWindowDates()
 	{
 		File.WriteAllLines(_path, new[]
@@ -134,23 +159,6 @@ public class ProposalReplayLoaderTests : IDisposable
 		var (opens, _) = ProposalReplayLoader.Load(_path, Since, Until, new OpenerConfig { MinScoreToOpen = 0.1m });
 		var open = Assert.Single(opens);
 		Assert.Equal(new DateTime(2026, 7, 15).Date, open.OpenEt.Date);
-	}
-
-	[Fact]
-	public void IncludeBlockedFallsBackToTheFirstBlockedRecordOnlyOnADayWithNoPlaceableOne()
-	{
-		File.WriteAllLines(_path, new[]
-		{
-			OpenRecord("2026-07-15T09:31:00.0000000-04:00", blocked: true, qty: 0),   // blocked at the bell...
-			OpenRecord("2026-07-15T10:35:00.0000000-04:00", qty: 13),                 // ...placed once cash freed: still the day's pick
-			OpenRecord("2026-07-16T10:03:00.0000000-04:00", blocked: true, qty: 0),   // blocked all day: the watch's pick at 0 lots
-			OpenRecord("2026-07-16T10:04:00.0000000-04:00", blocked: true, qty: 0),
-		});
-		var (withBlocked, _) = ProposalReplayLoader.Load(_path, Since, Until, new OpenerConfig { MinScoreToOpen = 0.1m }, includeBlocked: true);
-		Assert.Equal(new[] { (new DateTime(2026, 7, 15, 10, 35, 0), 13), (new DateTime(2026, 7, 16, 10, 3, 0), 0) }, withBlocked.Select(o => (o.OpenEt, o.Qty)));
-
-		var (placeableOnly, _) = ProposalReplayLoader.Load(_path, Since, Until, new OpenerConfig { MinScoreToOpen = 0.1m });
-		Assert.Equal(new DateTime(2026, 7, 15, 10, 35, 0), Assert.Single(placeableOnly).OpenEt);
 	}
 
 	[Fact]

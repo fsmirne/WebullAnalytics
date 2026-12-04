@@ -45,7 +45,7 @@ internal sealed class AIVerifySettings : CommandSettings
 	public string? QuoteDb { get; set; }
 
 	[CommandOption("--detail")]
-	[Description("Scored strategies: after the summary, a pick ledger — live and backtest rows per day (time, legs, leg mids, spot, net, score, rep IV, live POP/EV, P&L to exit), each backtest cell with its Δ vs live, plus the unpinned backtest on early-open days — and, for days with a pick still open, an `analyze trade --compare` command that marks both picks at current quotes.")]
+	[Description("Scored strategies: after the summary, a pick ledger — live and backtest rows per day (time, legs, leg mids, spot, net, score, rep IV, live POP/EV), each backtest cell with its Δ vs live, plus the unpinned backtest on early-open days.")]
 	public bool Detail { get; set; }
 
 	[CommandOption("--output <FORMAT>")]
@@ -94,13 +94,15 @@ internal enum VerifyVerdict
 	NearTie,
 	/// <summary>Cascade only: the same setup confirmed on a different minute of the backtest's cadence grid.</summary>
 	CadenceOffset,
-	/// <summary>Same structure, expiries, sides and call/put on every leg; only strikes differ, beyond the tie tolerance.</summary>
-	StrikeShift,
+	/// <summary>Same structure, sides and call/put on every leg; strikes differ beyond the tie tolerance and/or a leg's expiry is the neighboring
+	/// listing (short within <see cref="AIVerifyCommand.ShortExpiryBandDays"/>, long within <see cref="AIVerifyCommand.LongExpiryBandDays"/>), and
+	/// the P&L curves differ by more than the match tolerance.</summary>
+	Shift,
 	/// <summary>Same structure and expiries, but a leg changed call/put or buy/sell.</summary>
 	LegFlip,
 	/// <summary>The day has no quotes in the store yet, so there is no backtest side to compare.</summary>
 	NoBackfill,
-	/// <summary>Structure or expiry divergence, an open on one side only, or an early backtest open.</summary>
+	/// <summary>Structure divergence, an expiry beyond the neighboring listing, an open on one side only, or an early backtest open.</summary>
 	Mismatch
 }
 
@@ -112,7 +114,6 @@ internal sealed record LiveLegQuote(decimal? Bid, decimal? Ask)
 internal sealed record LiveWatchProposal(
 	DateTime TimestampEt,
 	string Structure,
-	int Qty,
 	IReadOnlyList<VerifyLeg> Legs,
 	decimal Spot,
 	decimal NetPerShare,
@@ -124,12 +125,7 @@ internal sealed record LiveWatchProposal(
 	IReadOnlyList<decimal> Breakevens,
 	IReadOnlyDictionary<string, LiveLegQuote> LegQuotes,
 	decimal? Pop = null,
-	decimal? Ev = null,
-	string? BlockedReason = null)
-{
-	/// <summary>The account could not size it (cash reserve, or sized to 0 contracts): the watch picked it, but nothing was placed.</summary>
-	public bool Blocked => BlockedReason != null;
-}
+	decimal? Ev = null);
 
 internal sealed record VerifyLeg(string Action, string Symbol, decimal? PricePerShare);
 
@@ -143,24 +139,13 @@ internal sealed record VerifyRow(
 	string? SetupLabel,
 	LiveWatchProposal? LiveProposal,
 	BacktestFill? BacktestOpen,
-	BacktestFill? BacktestClose,
 	VerifyVerdict Verdict,
 	string Note,
-	PathPnl? BacktestPickPnl,
-	BacktestFill? BacktestEarlyOpen = null,
-	PathPnl? LivePickPnl = null,
-	string? LivePickNote = null);
+	BacktestFill? BacktestEarlyOpen = null);
 
-/// <summary>One pick's P&L per lot, followed through the backtest's exit rules from its entry until it exits or the last quoted
-/// session. <see cref="Open"/> = still held at that session, so <see cref="PerLot"/> includes the final mark.</summary>
-internal sealed record PathPnl(decimal PerLot, bool Open, DateTime? ExitEt, string? ExitRule);
-
-/// <summary>Runs the single-day, one-lot backtest the verifier compares against. Holds the shared offline caches so
-/// each day (and each pinned/unpinned variant of a day) is one call.</summary>
-internal sealed class VerifyBacktestHarness(
-	AIConfig config, IBacktestQuoteSource quotes, HistoricalBarCache bars, HistoricalPriceCache closes,
-	IReadOnlyDictionary<string, IReadOnlyList<DividendEvent>> dividendsByRoot, IReadOnlyList<(DateTime Date, double Rate)> rateHistory,
-	IntradayBarCache intradayBars, int cascadeCadenceMinutes)
+/// <summary>Runs the single-day, one-lot backtest whose pick the verifier compares against. Holds the shared offline environment so each day
+/// (and each pinned/unpinned variant of a day) is one call.</summary>
+internal sealed class VerifyBacktestHarness(AIConfig config, BacktestEnvironment env, int cascadeCadenceMinutes)
 {
 	// Fixed one-lot sizing ignores cash, so the book's starting cash only has to be positive.
 	private const decimal BookCash = 50_000m;
@@ -173,50 +158,24 @@ internal sealed class VerifyBacktestHarness(
 		if (openAfter.HasValue) config.Opener.EarliestEntryTimeEt = openAfter.Value.ToString(@"hh\:mm", CultureInfo.InvariantCulture);
 		try
 		{
-			return await RunAsync(day, day, replayOpens: null, cancellation);
+			var runner = env.NewRunner(config, BookCash, SimulatedBook.DefaultFeePerContractFor(config.Ticker), topNPerStep: 1, fixedContracts: 1, cascadeCadenceMinutes: cascadeCadenceMinutes);
+			return await runner.RunAsync(day, day, cancellation);
 		}
 		finally
 		{
 			config.Opener.EarliestEntryTimeEt = savedEarliest;
 		}
 	}
-
-	/// <summary>Books <paramref name="open"/> alone (opener off — the backtest's <c>--replay</c> mode) and manages it with the strategy's
-	/// exit rules from its entry day through <paramref name="through"/>, at one lot. A run of its own, so a pick never merges into
-	/// another as an add-to-held.</summary>
-	public async Task<PathPnl> FollowAsync(ProposalReplayOpen open, DateTime through, CancellationToken cancellation)
-	{
-		var result = await RunAsync(open.OpenEt.Date, through, [open], cancellation);
-		var exit = result.HasOpenAtEnd ? null : result.Fills.LastOrDefault(f => f.Kind is BacktestFillKind.Close or BacktestFillKind.Expire);
-		return new PathPnl(result.TotalPnL, result.HasOpenAtEnd, exit?.Date, exit != null ? exit.RuleName ?? exit.Kind.ToString() : null);
-	}
-
-	private async Task<BacktestResult> RunAsync(DateTime from, DateTime through, IReadOnlyList<ProposalReplayOpen>? replayOpens, CancellationToken cancellation)
-	{
-		var book = new SimulatedBook(BookCash, SimulatedBook.DefaultFeePerContractFor(config.Ticker), config.Opener.RealizedExpectancy);
-		var positions = new BacktestPositionSource(book, quotes);
-		var runner = new BacktestRunner(
-			config, book, positions, quotes, bars, closes, topNPerStep: 1, fixedContracts: 1,
-			pricingMode: SuggestionPricing.Mid, scanStride: 1,
-			dividendsByRoot: dividendsByRoot, replayOpens: replayOpens, rateHistory: rateHistory, intradayBars: intradayBars,
-			cascadeCadenceMinutes: cascadeCadenceMinutes, cascadeRecache: false);
-		using var deferral = ConsoleDeferral.Begin();
-		return await runner.RunAsync(from, through, cancellation);
-	}
 }
 
 /// <summary>
-/// <c>wa ai verify</c> — first-class live-vs-backtest fidelity verifier: how faithfully the backtest reproduces the live watch's
-/// PROPOSALS, at the size they proposed, for scored strategies (e.g. <c>SPY.DC2</c>) and cascade strategies (e.g.
-/// <c>SPXW.CASCADE</c>) — entry/strike/expiry alignment, cascade cadence offsets, and each pick's P&L to exit. Broker fills and
-/// trades placed or closed by hand are deliberately not read: they measure the operator, not the backtest's fidelity.
-/// The backtest runs at a fixed one lot so its P&L compares to live per lot regardless of sizing. For scored
-/// strategies the backtest is pinned to live's first-open minute; on a late-entry day an unpinned run also
-/// checks whether the backtest would have opened earlier (EARLY OPEN = mismatch). Each scored day's two picks — live's, as the
-/// backtest's <c>--replay</c> books it, and the backtest's own — are then followed to their exits through the last quoted session on
-/// the same engine, quotes and exit rules, so their per-lot P&L gap is what the different pick cost; scaled by the
-/// proposal's quantity it reads in the dollars the proposal would have meant.
-/// Exit code: 0 when the verify ran, whatever its verdicts; 1 when it could not run (no quote store, no config, no watch activity).
+/// <c>wa ai verify</c> — pick fidelity: does the backtest make the same PICK the live watch made at the same moment, for scored strategies
+/// (e.g. <c>SPY.DC2</c>) and cascade strategies (e.g. <c>SPXW.CASCADE</c>) — entry/strike/expiry alignment and cascade cadence offsets.
+/// It computes no P&L and reads no account state: what the picks went on to earn, at what size, is <c>wa ai performance</c>'s question.
+/// The live pick is what the opener picked, whether or not the real account could size it (the opener picks before it sizes). For scored
+/// strategies the backtest is pinned to live's first-open minute; on a late-entry day an unpinned run also checks whether the backtest
+/// would have opened earlier (EARLY OPEN = mismatch).
+/// Exit code: 0 when the verify ran, whatever its verdicts; 1 when it could not run (no config, no watch activity, no quote store or history).
 /// </summary>
 internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 {
@@ -228,9 +187,9 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 	/// the live vendor and ThetaData (SPY.DC2 2026-11-12: 0.00076 live vs 0.00070 bt on identical legs).</summary>
 	private const decimal ScoreTieTolerance = 0.25m;
 	/// <summary>Calendar days within which two long expiries count as neighboring listings (monthly-vs-EOM listings can sit 10 days apart).</summary>
-	private const int LongExpiryBandDays = 14;
+	internal const int LongExpiryBandDays = 14;
 	/// <summary>Calendar days within which two short expiries count as neighboring listings (SPY's M/W/F weeklies sit 1-3 days apart).</summary>
-	private const int ShortExpiryBandDays = 3;
+	internal const int ShortExpiryBandDays = 3;
 
 	/// <summary>Two picks whose P&L curves (<see cref="CurveGap"/>) differ by at most this fraction of the curves' scale are the same trade.</summary>
 	internal const double CurveMatchTolerance = 0.10;
@@ -251,12 +210,6 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 	{
 		var (since, until) = ResolveDateWindow(settings);
 		var ticker = settings.Ticker.Trim().ToUpperInvariant();
-		var quoteDbPath = settings.QuoteDb ?? Program.ResolvePath("data/quotes.db");
-		if (!File.Exists(quoteDbPath))
-		{
-			Console.Error.WriteLine($"Error: SQLite quote store not found at '{quoteDbPath}'. Run the daily backfill first.");
-			return ExitCouldNotRun;
-		}
 
 		// 1. Load merged config for the requested ticker + strategy (--strategy, else the ticker's defaultStrategy).
 		var config = LoadMergedConfig(ticker, settings.Strategy);
@@ -273,49 +226,46 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 			return ExitCouldNotRun;
 		}
 
-		// 3. Shared offline caches.
-		var bars = new HistoricalBarCache(offline: true);
-		var closes = new HistoricalPriceCache(bars);
-		var smile = new SmileIndexCache(offline: true);
-		var dividends = new HistoricalDividendCache(offline: true);
-		var rateHistory = await new HistoricalRateCache(offline: true).GetAsync(cancellation);
-		var oiCache = new ChainSnapshotOiCache();
-		// Picks are followed to their exit past the verified window, so the store spans through the most recent completed session.
-		var followCap = MaxDate(until, MostRecentCompletedSession());
-		var quoteStore = new QuoteStoreCache(quoteDbPath, since: since, until: followCap, sameDayExpiryOnly: false);
-		var intradayBars = new IntradayBarCache(BacktestRunner.NoopIntradayFetcher);
+		// 3. Shared offline environment.
+		var env = await BacktestEnvironment.LoadAsync(config, since, until, settings.QuoteDb, BacktestEnvironment.DefaultIvHvPremium, smileEnabled: true, BacktestEnvironment.SameDayExpiryOnly(config, null), cancellation);
+		if (env == null)
+			return ExitCouldNotRun;
+		var harness = new VerifyBacktestHarness(config, env, settings.Cadence);
 
+		var allRows = await BacktestProgress.RunAsync($"[green]Verifying {Markup.Escape(ticker)}.{Markup.Escape(strategy)}[/]",
+			onDay => VerifyDaysAsync(watchDays, ticker, config, env, harness, onDay, cancellation));
+
+		foreach (var warning in AIContext.ConfigDriftWarnings(new VerifySingleTickerShim { Ticker = ticker, Strategy = settings.Strategy }, since))
+			AnsiConsole.MarkupLine($"[yellow]⚠ {Markup.Escape(warning)}[/]");
+		AIVerifyRenderer.Render(since, until, ticker, strategy, allRows, settings.Detail);
+
+		return 0;
+	}
+
+	/// <summary>Compares every watch day with its backtest, reporting each day to <paramref name="onDay"/> (days done, total, day) as it starts.</summary>
+	private static async Task<List<VerifyRow>> VerifyDaysAsync(Dictionary<DateOnly, WatchDay> watchDays, string ticker, AIConfig config, BacktestEnvironment env, VerifyBacktestHarness harness, Action<int, int, DateTime> onDay, CancellationToken cancellation)
+	{
 		var isCascade = config.Opener.Cascade.Enabled;
-		var dividendsByRoot = await dividends.BuildScheduleMapAsync(config.TickerSet(), cancellation);
-		var ivProvider = new BacktestIVProvider(bars, ivHvPremium: 1.15m, smileEnabled: true, smile: smile);
-		var parametric = new BacktestQuoteSource(bars, ivProvider, dividendsByRoot: dividendsByRoot, oiCache: oiCache);
-		IBacktestQuoteSource quotes = new QuotesQuoteSource(
-			bars, quoteStore, parametric, dividendsByRoot: dividendsByRoot, oiCache: oiCache,
-			openerConfig: config.Opener, defaultIv: config.Indicators.IvDefaultPct, strikeStep: config.Indicators.StrikeStep, intradayBars: intradayBars);
-		var harness = new VerifyBacktestHarness(config, quotes, bars, closes, dividendsByRoot, rateHistory, intradayBars, settings.Cadence);
-		var followThrough = LastQuotedSession(quoteStore, ticker, until, followCap);
-
-		// Live picks as the backtest's --replay books them (the executor's submit price per order group, no entry slippage).
-		var (liveReplayOpens, liveReplayWarnings) = isCascade ? ([], []) : ProposalReplayLoader.Load(propPath, since, until, config.Opener, includeBlocked: true);
-		var liveReplayByDate = liveReplayOpens.GroupBy(o => DateOnly.FromDateTime(o.OpenEt)).ToDictionary(g => g.Key, g => g.First());
-
 		var allRows = new List<VerifyRow>();
-		foreach (var (date, watchDay) in watchDays.OrderBy(kv => kv.Key))
+		var days = watchDays.OrderBy(kv => kv.Key).ToList();
+		for (var i = 0; i < days.Count; i++)
 		{
+			var (date, watchDay) = days[i];
 			var dayDt = date.ToDateTime(TimeOnly.MinValue);
+			onDay(i, days.Count, dayDt);
 			var dayProposals = watchDay.Proposals;
 
-			if (!quoteStore.HasAnyQuoteInWindow(ticker, dayDt, dayDt))
+			if (!env.QuoteStore.HasAnyQuoteInWindow(ticker, dayDt, dayDt))
 			{
 				var firstProp = dayProposals.FirstOrDefault();
-				allRows.Add(new VerifyRow(date, firstProp?.CascadeSetup?.ToString(), firstProp, null, null, VerifyVerdict.NoBackfill, "no quotes yet (evening backfill)", null));
+				allRows.Add(new VerifyRow(date, firstProp?.CascadeSetup?.ToString(), firstProp, null, VerifyVerdict.NoBackfill, "no quotes yet (evening backfill)"));
 				continue;
 			}
 
 			if (isCascade)
 			{
 				var btResult = await harness.RunDayAsync(dayDt, null, cancellation);
-				allRows.AddRange(await CompareCascadeDayAsync(date, ticker, dayProposals, btResult, rateHistory, cancellation));
+				allRows.AddRange(await CompareCascadeDayAsync(date, ticker, dayProposals, btResult, env.RateHistory, cancellation));
 				continue;
 			}
 
@@ -325,17 +275,10 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 			var liveMinute = live != null ? MinuteOf(live.TimestampEt) : (TimeSpan?)null;
 			var pinned = await harness.RunDayAsync(dayDt, liveMinute, cancellation);
 			var unpinned = liveMinute > FirstEntryMinute(config.Opener) ? await harness.RunDayAsync(dayDt, null, cancellation) : null;
-			var row = CompareScoredDay(date, live, watchDay.EvalMinutes, pinned, unpinned, config.Indicators.StrikeStep, RateOn(rateHistory, dayDt));
-			allRows.Add(await FollowPicksAsync(row, live, liveReplayByDate, liveReplayWarnings, harness, followThrough, cancellation));
+			allRows.Add(CompareScoredDay(date, live, watchDay.EvalMinutes, pinned, unpinned, config.Indicators.StrikeStep, RateOn(env.RateHistory, dayDt)));
 		}
-
-		// A pick the account could not size still counts as live's pick (at 0 lots); the note says so.
-		allRows = allRows.Select(r => r.LiveProposal?.BlockedReason is { } reason ? r with { Note = JoinNote(r.Note, $"live x0: {reason}") } : r).ToList();
-		foreach (var warning in ConfigDriftWarnings(ticker, settings.Strategy, since))
-			AnsiConsole.MarkupLine($"[yellow]⚠ {Markup.Escape(warning)}[/]");
-		AIVerifyRenderer.Render(since, until, ticker, strategy, allRows, followThrough, settings.Detail);
-
-		return 0;
+		onDay(days.Count, days.Count, days[^1].Key.ToDateTime(TimeOnly.MinValue));
+		return allRows;
 	}
 
 	private static (DateTime Since, DateTime Until) ResolveDateWindow(AIVerifySettings settings)
@@ -353,17 +296,8 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 				: s;
 			return (s, u);
 		}
-		var defaultDay = MostRecentCompletedSession();
+		var defaultDay = BacktestEnvironment.LastBackfilledSession();
 		return (defaultDay, defaultDay);
-	}
-
-	/// <summary>The most recent completed trading session: today from 19:00 ET (after the evening backfill), else the previous session.</summary>
-	private static DateTime MostRecentCompletedSession()
-	{
-		var nowEt = MarketTime.NowEt();
-		return nowEt.TimeOfDay >= new TimeSpan(19, 0, 0) && MarketCalendar.IsOpen(nowEt.Date)
-			? nowEt.Date
-			: MarketCalendar.PreviousOpenOnOrBefore(nowEt.Date.AddDays(-1));
 	}
 
 	private sealed class VerifySingleTickerShim : AISingleTickerSubcommandSettings { }
@@ -372,17 +306,6 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 	{
 		var shim = new VerifySingleTickerShim { Ticker = ticker, Strategy = strategy };
 		return AIContext.ResolveConfig(shim);
-	}
-
-	/// <summary>One warning per config layer last written after <paramref name="since"/> began: every day is replayed with today's config, so
-	/// days before that write may be judged against settings the live watch was not running.</summary>
-	internal static IEnumerable<string> ConfigDriftWarnings(string ticker, string? strategy, DateTime since)
-	{
-		var layers = AIContext.ResolveLayers(new VerifySingleTickerShim { Ticker = ticker, Strategy = strategy }, out _, out _) ?? [];
-		return layers
-			.Select(l => (Name: Path.GetFileName(l.AbsPath), Modified: File.GetLastWriteTime(l.AbsPath)))
-			.Where(l => l.Modified > since.Date)
-			.Select(l => $"{l.Name} was modified {l.Modified:yyyy-MM-dd HH:mm}, inside the window: days before then are replayed with today's config, which the live watch may not have been running.");
 	}
 
 	private static TimeSpan MinuteOf(DateTime t) => new(t.Hour, t.Minute, 0);
@@ -420,12 +343,8 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 				var proposal = ParseLiveOpen(root, tsEt.Value, opener);
 				if (proposal == null) continue;
 
-				// Cascade: keep the first open proposal per cascade setup per day, preferring a placeable one over a blocked one.
-				if (isCascade && day.Proposals.FindIndex(p => p.CascadeSetup == proposal.CascadeSetup) is var i and >= 0)
-				{
-					if (day.Proposals[i].Blocked && !proposal.Blocked) day.Proposals[i] = proposal;
-					continue;
-				}
+				// Cascade: keep the first open proposal per cascade setup per day.
+				if (isCascade && day.Proposals.Any(p => p.CascadeSetup == proposal.CascadeSetup)) continue;
 				day.Proposals.Add(proposal);
 			}
 		}
@@ -442,19 +361,16 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 		return days;
 	}
 
-	/// <summary>The day's live pick: the top-finalScore open at the first minute with a placeable open, or, when the account could size none
-	/// all day, at the first minute with a blocked one (the watch still picked it).</summary>
+	/// <summary>The day's live pick: the top-finalScore open at the first minute with an open, whether or not the account could size it.</summary>
 	internal static LiveWatchProposal? PickScoredLive(IReadOnlyList<LiveWatchProposal> opens)
 	{
-		var pool = opens.Any(p => !p.Blocked) ? opens.Where(p => !p.Blocked).ToList() : opens.ToList();
-		if (pool.Count == 0) return null;
-		var firstMinute = pool.Min(p => MinuteOf(p.TimestampEt));
-		return pool.Where(p => MinuteOf(p.TimestampEt) == firstMinute).MaxBy(p => p.FinalScore ?? decimal.MinValue);
+		if (opens.Count == 0) return null;
+		var firstMinute = opens.Min(p => MinuteOf(p.TimestampEt));
+		return opens.Where(p => MinuteOf(p.TimestampEt) == firstMinute).MaxBy(p => p.FinalScore ?? decimal.MinValue);
 	}
 
-	/// <summary>Parses one watch record into a live open, or null when it is not one the watch would submit: not an open,
-	/// outside RTH or the entry window, informational, or legless. A cash-reserve-blocked or 0-contract open is kept, with its
-	/// <see cref="LiveWatchProposal.BlockedReason"/>: the watch picked it even though the account could not size it.</summary>
+	/// <summary>Parses one watch record into a live open, or null when it is not one the opener picked: not an open, outside RTH or the
+	/// entry window, informational, or legless. Whether the real account could size it does not matter.</summary>
 	private static LiveWatchProposal? ParseLiveOpen(JsonElement root, DateTime tsEt, OpenerConfig opener)
 	{
 		var type = Str(root, "type") ?? "open";
@@ -462,8 +378,6 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 		if (tsEt.TimeOfDay < Pricing.OptionMath.MarketOpen || tsEt.TimeOfDay >= Pricing.OptionMath.MarketClose) return null;
 		if (!opener.IsWithinEntryWindow(tsEt.TimeOfDay)) return null;
 		if (root.TryGetProperty("informational", out var inf) && inf.ValueKind == JsonValueKind.True) return null;
-		var qty = Math.Max((int)(Dec(root, "qty") ?? 0m), 0);
-		var blockedReason = root.TryGetProperty("cashReserveBlocked", out var crb) && crb.ValueKind == JsonValueKind.True ? "cash reserve" : qty < 1 ? "sized to 0" : null;
 
 		var legQuotes = ParseLegQuotes(root);
 		var legs = ParseProposalLegs(root, legQuotes);
@@ -488,21 +402,17 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 		}
 
 		return new LiveWatchProposal(
-			tsEt, Str(root, "structure") ?? "", qty, legs, spot, netPerShare, Dec(root, "rawScore"), Dec(root, "finalScore"), repIv,
-			cascadeSetup, cascadeScore, ParseBreakevens(root), legQuotes, Dec(root, "pop"), Dec(root, "ev"), blockedReason);
+			tsEt, Str(root, "structure") ?? "", legs, spot, netPerShare, Dec(root, "rawScore"), Dec(root, "finalScore"), repIv,
+			cascadeSetup, cascadeScore, ParseBreakevens(root), legQuotes, Dec(root, "pop"), Dec(root, "ev"));
 	}
 
 	private static BacktestFill? FirstOpen(BacktestResult result) => result.Fills.FirstOrDefault(f => f.Kind == BacktestFillKind.Open);
-
-	private static BacktestFill? TerminalFill(BacktestResult result, BacktestFill open) =>
-		result.Fills.LastOrDefault(f => f.LineageId == open.LineageId && f.Kind is BacktestFillKind.Close or BacktestFillKind.Expire);
 
 	private static VerifyRow CompareScoredDay(
 		DateOnly date, LiveWatchProposal? live, SortedSet<TimeSpan> evalMinutes,
 		BacktestResult pinned, BacktestResult? unpinned, decimal strikeStep, double riskFreeRate)
 	{
 		var btOpen = FirstOpen(pinned);
-		var btClose = btOpen != null ? TerminalFill(pinned, btOpen) : null;
 		var early = FindEarlyOpen(live, unpinned != null ? FirstOpen(unpinned) : null, evalMinutes);
 
 		var (verdict, detail) = (live, btOpen) switch
@@ -523,7 +433,7 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 				: (VerifyVerdict.Mismatch, $"early: bt {early.Date:HH:mm} {(earlyDetail == "" ? "" : $"({earlyDetail})")}, pinned {(IsPass(verdict) ? "match" : detail)}");
 		}
 
-		return new VerifyRow(date, null, live, btOpen, btClose, verdict, detail, null, early);
+		return new VerifyRow(date, null, live, btOpen, verdict, detail, early);
 	}
 
 	/// <summary>The unpinned backtest's open when it fired before live's first open AND the live watch evaluated some minute in
@@ -536,27 +446,6 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 		return btMinute < liveMinute && evalMinutes.Any(m => m >= btMinute && m < liveMinute) ? open : null;
 	}
 
-	/// <summary>Follows both picks of a scored row to their exits: live's pick as the backtest's --replay books it, and the backtest's own
-	/// (pinned) pick as it booked it. Same engine, quotes and exit rules on both, so the P&L gap is what the different pick cost.</summary>
-	private static async Task<VerifyRow> FollowPicksAsync(
-		VerifyRow row, LiveWatchProposal? live, IReadOnlyDictionary<DateOnly, ProposalReplayOpen> liveReplayByDate, IReadOnlyList<string> liveReplayWarnings,
-		VerifyBacktestHarness harness, DateTime through, CancellationToken cancellation)
-	{
-		PathPnl? livePnl = null;
-		string? liveNote = null;
-		if (live != null)
-		{
-			if (liveReplayByDate.TryGetValue(row.Date, out var liveOpen))
-				livePnl = await harness.FollowAsync(liveOpen, through, cancellation);
-			else
-				liveNote = liveReplayWarnings.FirstOrDefault(w => w.Contains(row.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), StringComparison.Ordinal)) ?? "live pick could not be replayed";
-		}
-		var btPnl = row.BacktestOpen != null ? await harness.FollowAsync(FillsReplayLoader.FromOpenFill(row.BacktestOpen), through, cancellation) : null;
-		return row with { LivePickPnl = livePnl, BacktestPickPnl = btPnl, LivePickNote = liveNote };
-	}
-
-	private static DateTime MaxDate(DateTime a, DateTime b) => a > b ? a : b;
-
 	/// <summary>The latest recorded risk-free rate on or before <paramref name="day"/>, else the default rate.</summary>
 	private static double RateOn(IReadOnlyList<(DateTime Date, double Rate)> rateHistory, DateTime day) =>
 		rateHistory.Where(r => r.Date.Date <= day).Select(r => (double?)r.Rate).LastOrDefault() ?? Pricing.OptionMath.RiskFreeRate;
@@ -564,15 +453,6 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 	internal static bool IsPass(VerifyVerdict verdict) => verdict is VerifyVerdict.Match or VerifyVerdict.SpotShift;
 
 	private static string JoinNote(string a, string b) => a == "" ? b : b == "" ? a : $"{a} · {b}";
-
-	/// <summary>The latest session in [<paramref name="from"/>, <paramref name="to"/>] with quotes in the store — how far a pick can be followed.</summary>
-	private static DateTime LastQuotedSession(QuoteStoreCache store, string ticker, DateTime from, DateTime to)
-	{
-		for (var d = to.Date; d > from.Date; d = d.AddDays(-1))
-			if (MarketCalendar.IsOpen(d) && store.HasAnyQuoteInWindow(ticker, d, d))
-				return d;
-		return from.Date;
-	}
 
 	private static async Task<List<VerifyRow>> CompareCascadeDayAsync(
 		DateOnly date, string ticker,
@@ -585,7 +465,7 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 
 		if (dayProposals.Count == 0 && btOpens.Count == 0)
 		{
-			rows.Add(new VerifyRow(date, "—", null, null, null, VerifyVerdict.Match, "no trigger either side", null));
+			rows.Add(new VerifyRow(date, "—", null, null, VerifyVerdict.Match, "no trigger either side"));
 			return rows;
 		}
 
@@ -599,9 +479,6 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 		{
 			var btOpen = btOpens.FirstOrDefault(b => !matchedBt.Contains(b.LineageId) && string.Equals(b.StrategyKind, live.Structure, StringComparison.OrdinalIgnoreCase));
 			if (btOpen != null) matchedBt.Add(btOpen.LineageId);
-
-			var btClose = btOpen != null ? TerminalFill(btResult, btOpen) : null;
-			var btPnl = DayPathPnl(btResult, btOpen, btClose);
 
 			if (btOpen != null)
 			{
@@ -628,22 +505,18 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 					detail = $"{Math.Round(minuteDiff)}m apart";
 				}
 
-				rows.Add(new VerifyRow(date, live.CascadeSetup?.ToString() ?? live.Structure, live, btOpen, btClose, verdict, detail, btPnl));
+				rows.Add(new VerifyRow(date, live.CascadeSetup?.ToString() ?? live.Structure, live, btOpen, verdict, detail));
 			}
 			else
 			{
 				var exactNote = await CheckExactMinuteCascadeAsync(ticker, dayDt, live, dayRate, () => replaySession, s => replaySession = s, cancellation);
-				rows.Add(new VerifyRow(date, live.CascadeSetup?.ToString() ?? live.Structure, live, null, null, VerifyVerdict.Mismatch, $"live only {live.TimestampEt:HH:mm}{exactNote}", null));
+				rows.Add(new VerifyRow(date, live.CascadeSetup?.ToString() ?? live.Structure, live, null, VerifyVerdict.Mismatch, $"live only {live.TimestampEt:HH:mm}{exactNote}"));
 			}
 		}
 
 		// Any backtest opens not matched to a live proposal.
 		foreach (var btOpen in btOpens.Where(b => !matchedBt.Contains(b.LineageId)))
-		{
-			var btClose = TerminalFill(btResult, btOpen);
-			var btPnl = DayPathPnl(btResult, btOpen, btClose);
-			rows.Add(new VerifyRow(date, btOpen.StrategyKind, null, btOpen, btClose, VerifyVerdict.Mismatch, $"bt only {btOpen.Date:HH:mm}", btPnl));
-		}
+			rows.Add(new VerifyRow(date, btOpen.StrategyKind, null, btOpen, VerifyVerdict.Mismatch, $"bt only {btOpen.Date:HH:mm}"));
 
 		return rows;
 	}
@@ -758,13 +631,14 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 		if (gap > CurveMatchTolerance)
 			return (verdict, JoinNote(note, curveNote));
 		var spotDelta = btOpen.Spot - live.Spot;
-		if (verdict == VerifyVerdict.StrikeShift && IsSpotDriven(ParsePaired(liveLegs), ParsePaired(btLegs), spotDelta, step))
+		// A spot shift is strikes following spot on the same listings; a moved expiry is not something spot explains.
+		if (verdict == VerifyVerdict.Shift && SameLegShape(ParsePaired(liveLegs), ParsePaired(btLegs)) && IsSpotDriven(ParsePaired(liveLegs), ParsePaired(btLegs), spotDelta, step))
 			return (VerifyVerdict.SpotShift, JoinNote($"spot {spotDelta:+0.00;-0.00} → {note}", curveNote));
 		return (VerifyVerdict.Match, JoinNote(note, curveNote));
 	}
 
 	/// <summary>The strict leg-level verdict for two different leg sets of the same structure: a named score tie, an expiry mismatch, a
-	/// leg flip, or a strike shift.</summary>
+	/// leg flip, or a shift (strikes and/or neighboring-listing expiries).</summary>
 	private static (VerifyVerdict Verdict, string Note) ClassifyLegDivergence(
 		LiveWatchProposal live, BacktestFill btOpen, List<(string Action, string Symbol)> liveLegs, List<(string Action, string Symbol)> btLegs, decimal step)
 	{
@@ -774,21 +648,36 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 		if (tie != null)
 			return (VerifyVerdict.NearTie, tie);
 
-		if (!liveSkeleton.Expiries.SequenceEqual(btSkeleton.Expiries))
-			return (VerifyVerdict.Mismatch, "expiries differ");
-
-		// Same expiries. When every paired leg keeps its action, expiry and call/put, only strikes moved: a strike shift, not a
-		// leg flip (a flip changes a leg's type or side).
 		var liveParsed = ParsePaired(liveLegs);
 		var btParsed = ParsePaired(btLegs);
-		if (!SameLegShape(liveParsed, btParsed))
+		string? expiryNote = null;
+		if (!liveSkeleton.Expiries.SequenceEqual(btSkeleton.Expiries))
+		{
+			// The same trade on the neighboring weekly or monthly listing is a shift of that leg, not a different trade.
+			if (!NeighborListings(liveParsed, btParsed))
+				return (VerifyVerdict.Mismatch, "expiries differ");
+			expiryNote = string.Join(", ", liveParsed.Zip(btParsed).Where(p => p.First.Opt.ExpiryDate.Date != p.Second.Opt.ExpiryDate.Date)
+				.Select(p => $"{p.First.Action} exp {p.First.Opt.ExpiryDate:MM/dd}→{p.Second.Opt.ExpiryDate:MM/dd}"));
+		}
+		// Same expiries. When every paired leg keeps its action, expiry and call/put, only strikes moved: a shift, not a leg flip (a flip
+		// changes a leg's type or side).
+		else if (!SameLegShape(liveParsed, btParsed))
 			return (VerifyVerdict.LegFlip, !liveSkeleton.Types.Overlaps(btSkeleton.Types) ? $"{TypeName(liveSkeleton.Types)}→{TypeName(btSkeleton.Types)}" : "side flip");
 
 		var shifts = StrikeShifts(liveParsed, btParsed);
-		return (VerifyVerdict.StrikeShift, shifts.Select(s => s.Shift).Distinct().Count() == 1
-			? $"strike {shifts[0].Shift:+0.##;-0.##;0}"
-			: string.Join(", ", shifts.Select(s => $"{s.Action} {s.Shift:+0.##;-0.##;0}")));
+		var strikeNote = shifts.All(s => s.Shift == 0m) ? ""
+			: shifts.Select(s => s.Shift).Distinct().Count() == 1 ? $"strike {shifts[0].Shift:+0.##;-0.##;0}"
+			: string.Join(", ", shifts.Select(s => $"{s.Action} {s.Shift:+0.##;-0.##;0}"));
+		return (VerifyVerdict.Shift, JoinNote(expiryNote ?? "", strikeNote));
 	}
+
+	/// <summary>Both leg sets (from <see cref="ParsePaired"/>) pair leg-for-leg on action and call/put, and each paired leg's expiry is the same
+	/// or its neighboring listing: within <see cref="ShortExpiryBandDays"/> for a short, <see cref="LongExpiryBandDays"/> for a long.</summary>
+	private static bool NeighborListings(List<(string Action, OptionParsed Opt)> live, List<(string Action, OptionParsed Opt)> bt) =>
+		live.Count == bt.Count && live.Zip(bt).All(p =>
+			p.First.Action == p.Second.Action &&
+			string.Equals(p.First.Opt.CallPut, p.Second.Opt.CallPut, StringComparison.OrdinalIgnoreCase) &&
+			Math.Abs((p.First.Opt.ExpiryDate.Date - p.Second.Opt.ExpiryDate.Date).Days) <= (p.First.Action == "sell" ? ShortExpiryBandDays : LongExpiryBandDays));
 
 	private static List<(string Action, decimal Shift)> StrikeShifts(List<(string Action, OptionParsed Opt)> live, List<(string Action, OptionParsed Opt)> bt) =>
 		live.Zip(bt, (a, b) => (a.Action, Shift: b.Opt.Strike - a.Opt.Strike)).ToList();
@@ -803,8 +692,11 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 	}
 
 	/// <summary>The largest gap between the two picks' P&L-per-share curves (<see cref="PayoffCurve"/>, each from its own entry spot and
-	/// instant, to the earliest expiry of either pick), as a fraction of the larger |P&L| either curve reaches on the grid. The grid spans
-	/// the live pick's rep IV move to that horizon. Null when a leg price, a spot or the rep IV is missing.</summary>
+	/// instant to its own earliest expiry: the date its structure is built around and its break-evens are quoted at), as a fraction of the
+	/// larger |P&L| either curve reaches on the grid. The grid spans the live pick's rep IV move to live's horizon. Valuing both at the
+	/// earlier of two different short expiries would price one short at intrinsic and the other with a day's time value left, a gap
+	/// that is the horizon's, not the trades' (SPY.DC2 2026-11-24: 25% at the shared 11/30 horizon, 16.7% each at its own). Null when a
+	/// leg price, a spot or the rep IV is missing.</summary>
 	internal static double? CurveGap(LiveWatchProposal live, BacktestFill btOpen, double riskFreeRate)
 	{
 		var liveLegs = live.Legs.Select(l => ToCurveLeg(l.Action, l.Symbol, l.PricePerShare)).ToList();
@@ -812,10 +704,11 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 		if (liveLegs.Any(l => l == null) || btLegs.Any(l => l == null) || live.Spot <= 0m || btOpen.Spot <= 0m || (live.RepIv ?? btOpen.RepIv) is not { } repIv)
 			return null;
 
-		var horizon = liveLegs.Concat(btLegs).Min(l => PayoffCurve.ExpiryClose(l!.Opt));
-		var moves = PayoffCurve.MoveGrid((double)repIv, Pricing.MarketClock.Between(Pricing.ClockWeights.Calendar, live.TimestampEt, horizon).CalendarYears);
-		var liveCurve = PayoffCurve.PnlAt(liveLegs!, live.Spot, live.TimestampEt, horizon, moves, riskFreeRate);
-		var btCurve = PayoffCurve.PnlAt(btLegs!, btOpen.Spot, btOpen.Date, horizon, moves, riskFreeRate);
+		var liveHorizon = liveLegs.Min(l => PayoffCurve.ExpiryClose(l!.Opt));
+		var btHorizon = btLegs.Min(l => PayoffCurve.ExpiryClose(l!.Opt));
+		var moves = PayoffCurve.MoveGrid((double)repIv, Pricing.MarketClock.Between(Pricing.ClockWeights.Calendar, live.TimestampEt, liveHorizon).CalendarYears);
+		var liveCurve = PayoffCurve.PnlAt(liveLegs!, live.Spot, live.TimestampEt, liveHorizon, moves, riskFreeRate);
+		var btCurve = PayoffCurve.PnlAt(btLegs!, btOpen.Spot, btOpen.Date, btHorizon, moves, riskFreeRate);
 		var scale = liveCurve.Concat(btCurve).Max(Math.Abs);
 		return scale > 0.0 ? liveCurve.Zip(btCurve, (a, b) => Math.Abs(a - b)).Max() / scale : null;
 	}
@@ -849,19 +742,6 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 		var setA = a.Select(l => $"{l.Action.ToLowerInvariant()}:{l.Symbol.ToUpperInvariant()}").OrderBy(s => s, StringComparer.Ordinal).ToList();
 		var setB = b.Select(l => $"{(l.Side == Side.Buy ? "buy" : "sell")}:{l.Symbol.ToUpperInvariant()}").OrderBy(s => s, StringComparer.Ordinal).ToList();
 		return setA.SequenceEqual(setB);
-	}
-
-	/// <summary>A same-day backtest lineage's P&L per lot (the run is one lot), or null when it did not exit that day.</summary>
-	private static PathPnl? DayPathPnl(BacktestResult result, BacktestFill? open, BacktestFill? close) =>
-		open != null && close != null ? new PathPnl(ComputeBtLineagePnl(result.Fills, open.LineageId), false, close.Date, close.RuleName ?? close.Kind.ToString()) : null;
-
-	private static decimal ComputeBtLineagePnl(IReadOnlyList<BacktestFill> fills, long lineageId)
-	{
-		decimal sum = 0m;
-		foreach (var f in fills)
-			if (f.LineageId == lineageId)
-				sum += f.NetCashFlow - f.Fees;
-		return sum;
 	}
 
 	/// <summary>The opener's captured per-leg NBBO (<c>diagnostic.probe.legQuotes</c>), keyed by OCC symbol.</summary>

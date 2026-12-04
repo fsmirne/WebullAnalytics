@@ -1089,15 +1089,16 @@ ai backtest only:
   --cadence <minutes>      Cascade strategies only: minutes between cascade readings. Default: 1.
   --recache                Cascade strategies only: replay every session again instead of reading data/cascade-cache.
   --lots <n>               Fixed contracts per trade, cash gates bypassed — measures per-trade edge (expectancy,
-                           profit factor) without the compounding/sizing feedback loop. Also OVERRIDES the recorded
-                           quantity under --replay, so a replay run can be compared per-lot against a normal backtest.
+                           profit factor) without the compounding/sizing feedback loop. Applies to --replay and --opens too.
   --cross <fraction>       Fill model between mid (0) and bid/ask (1): each leg fills this fraction of its half-spread away from mid (requires --pricing mid).
   --replay                 Skip the opener and seed the book from the live proposal log
-                           (data/ai-proposals.<TICKER>.<strategy>.jsonl): each trading day's first non-informational
-                           open at/after 09:30 ET books at its recorded qty and submit price, then management rules,
-                           intraday triggers, and expiry settlement run as normal — reconstructing what the live
-                           opener actually proposed over [--since, --until]. Pair with --book-cmd for the matching
-                           `wa report` line. Incompatible with --oracle.
+                           (data/ai-proposals.<TICKER>.<strategy>.jsonl): each watch tick's top non-informational
+                           open at/after 09:30 ET is a live pick; each day books its first pick this book can size,
+                           at its recorded time and submit price, sized from this book by the opener's sizing rule
+                           (the recorded qty came from the real account and is not used). Then management rules,
+                           intraday triggers, and expiry settlement run as normal — reconstructing the live opener's
+                           picks over [--since, --until]. Pair with --book-cmd for the matching `wa report` line.
+                           Incompatible with --oracle.
   --opens <fills.jsonl>    Skip the opener and book a prior backtest's opens from its --fills-jsonl ledger (fast exit-rule sweeps).
   --split                  Book split structures (double calendars/diagonals, diagonal/calendar verticals) as their
                            TWO combo orders, managed independently against their own debits — exactly how Webull holds them.
@@ -1123,6 +1124,15 @@ ai backtest sweep knobs (override the merged config for this run — parameter e
   --open-after <HHMM>           opener.earliestEntryTimeEt — withhold opens until this ET time
   --open-before <HHMM>          opener.latestEntryTimeEt — suppress opens AFTER this ET time (backtest + watch; scan ignores it)
   --enable-structure <name>     Force-enable a structure for this run (repeatable)
+
+ai performance only (live picks vs backtest, scored strategies):
+  --since <date>           Start date YYYY-MM-DD. Default (and earliest): the first day with a live pick in the proposal log.
+  --until <date>           End date YYYY-MM-DD. Default: the most recent session the evening backfill has landed.
+  --starting-cash <amt>    Starting cash of both paths; each sizes from its own equity. Default: 10000.
+  --lots <n>               Fixed contracts per trade on both paths (no compounding).
+  --fee-per-contract <amt> Per-leg-contract commission. Ticker defaults as for ai backtest.
+  --quote-db <path>        Override the SQLite quote-store path. Default: data/quotes.db.
+  --show-fills             Also print each path's fill ledger.
 ```
 
 #### Auto-execution (scan + watch)
@@ -1212,6 +1222,21 @@ wa ai backtest SPXW --since 2026-01-01 --starting-cash 10000 --fills-jsonl /tmp/
 ```
 
 The fill ledger (`--show-fills`) carries per-trade and account-level return columns: `P&L %` (this trade's realized return as % of the opening debit/credit basis) and `Return` (cumulative realized return through the account, vs starting cash). Both blank on `Open` rows — nothing is realized until the lineage finalizes.
+
+#### Live vs backtest: `ai verify` and `ai performance`
+
+Two separate questions, two commands:
+
+- **`wa ai verify <TICKER> --strategy <S>`: pick fidelity.** For each day the live watch proposed, does the backtest make the same pick at the same moment? The backtest is pinned to live's first-open minute (plus an unpinned run that flags a backtest that would have opened earlier) and each day gets a verdict: match, spot shift (strikes moved with the feed's spot gap), tie, shift (strikes and/or a leg on the neighboring expiry listing: short within 3 days, long within 14), leg flip or mismatch. It computes no P&L and reads no account state. The live pick is what the opener picked whether or not the real account could size it.
+- **`wa ai performance <TICKER> --strategy <S>`: performance.** What did the live picks earn against the backtest's own picks, from the same `--starting-cash`, through the same engine, quotes, sizing rule and exit rules? The live path books each day's live pick at the time live made it and its live submit price (the `--replay` mechanism), sized from that path's own equity (never at the size the real account proposed). The backtest path is a plain backtest that opens whenever its opener opens; it is not pinned to live's minute. Output: one row per entry day (each path's trade, size and P&L, whether the legs match, and Δ = Live − Backtest) and a Metric | Live | Backtest | Δ summary (equity, realized/unrealized P&L, drawdown, win rate, expectancy, profit factor). `--lots 1` compares per-trade results without compounding.
+
+Both warn when a config layer was modified inside the window, since every day is replayed with today's config.
+
+```bash
+wa ai verify SPY --strategy DC2 --since 2026-11-03 --until 2026-12-03 --detail
+wa ai performance SPY --strategy DC2 --until 2026-12-03                # $10k each, compounding
+wa ai performance SPY --strategy DC2 --until 2026-12-03 --lots 1       # per-trade, no compounding
+```
 
 #### `ai dip`
 

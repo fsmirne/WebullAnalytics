@@ -3,43 +3,42 @@ using System.Text.Json;
 
 namespace WebullAnalytics.AI.Backtest;
 
-/// <summary>One live-recorded open proposal selected for replay: the trade the opener would have placed with
-/// submit on. Leg <c>PricePerShare</c> is the recorded vendor-quote mid with the executor's per-order tick
-/// rounding re-applied, i.e. the limit price the order would have been submitted (and assumed filled) at —
-/// <c>ExecutionPricePerShare</c> is set to the same value so the backtest's <c>--pricing</c> mode cannot
-/// re-price the entry.</summary>
-internal sealed record ProposalReplayOpen(DateTime OpenEt, string Ticker, OpenStructureKind StructureKind, int Qty, IReadOnlyList<ProposalLeg> Legs, decimal Spot, decimal? RawScore, decimal? FinalScore, decimal? RepIv = null, bool ApplySlippage = false);
+/// <summary>One open the backtest books in place of its opener: a live-recorded proposal (<see cref="ProposalReplayLoader"/>) or a
+/// prior backtest's open (<see cref="FillsReplayLoader"/>). For a live proposal, leg <c>PricePerShare</c> is the recorded vendor-quote
+/// mid with the executor's per-order tick rounding re-applied, i.e. the limit price the order would have been submitted (and assumed
+/// filled) at — <c>ExecutionPricePerShare</c> is set to the same value so the backtest's <c>--pricing</c> mode cannot re-price the entry.
+/// <para><see cref="Qty"/> null = a candidate for the day's live pick, sized from the book it opens into by the opener's sizing rule on
+/// <see cref="CapitalAtRiskPerContract"/> (its recorded qty was sized from the real account, a different amount of money than the book's).
+/// A day books at most one candidate: the first the book can size, as the live watch places the first top pick its account can size.
+/// Set = book exactly that many contracts (a prior backtest's open; every one books). <c>--lots N</c> overrides both.</para></summary>
+internal sealed record ProposalReplayOpen(DateTime OpenEt, string Ticker, OpenStructureKind StructureKind, int? Qty, IReadOnlyList<ProposalLeg> Legs, decimal Spot, decimal? RawScore, decimal? FinalScore, decimal? RepIv = null, bool ApplySlippage = false, decimal? CapitalAtRiskPerContract = null);
 
 /// <summary>
-/// Reads an <c>ai-proposals.&lt;TICKER&gt;.&lt;strategy&gt;.jsonl</c> log and selects, per trading day, the open
-/// proposal the live executor would have placed: the first <c>type=open</c> record at/after 09:30 ET, written by
-/// `wa ai watch` (a `wa ai scan` record is a manual look, never an auto-placed order), inside the strategy's entry
-/// window (watch submits nothing outside it — <see cref="OpenerConfig.IsWithinEntryWindow"/>; checked directly so
-/// records logged before watch marked out-of-window proposals informational are judged correctly), not informational
-/// (below <c>minScoreToOpen</c>), not cash-reserve-blocked, and sized to at least 1 contract (with <c>includeBlocked</c>, a day with no such
-/// record falls back to its first blocked or 0-contract one).
-/// Records are scanned in file order, which is the sink's emission order (rank order within a tick), so the
-/// first qualifying record of a day is that day's top-ranked actionable proposal. Entry prices come from the
+/// Reads an <c>ai-proposals.&lt;TICKER&gt;.&lt;strategy&gt;.jsonl</c> log and returns, per trading day, the live opener's picks in time
+/// order: each watch tick's top-ranked <c>type=open</c> record (rank 1) at/after 09:30 ET, written by `wa ai watch` (a `wa ai scan` record
+/// is a manual look, never an auto-placed order), inside the strategy's entry window (watch submits nothing outside it —
+/// <see cref="OpenerConfig.IsWithinEntryWindow"/>; checked directly so records logged before watch marked out-of-window
+/// proposals informational are judged correctly), and not informational (below <c>minScoreToOpen</c>). Whether the real
+/// account could size a pick (cash-reserve-blocked, 0 contracts) does not matter: the opener picks before it sizes. The replay
+/// sizes each pick from its own book (<see cref="ProposalReplayOpen.Qty"/> null) and books the first it can size — so the day's
+/// first pick, unless that book cannot afford it, in which case the next tick's pick, as the live watch would have placed it.
+/// The backtest opener does the same: an unaffordable top pick is skipped and the next minute's considered. Entry prices come from the
 /// stored <c>diagnostic.probe.legQuotes</c> bid/ask mids — the same numbers the scorer priced the fill from —
 /// with <see cref="OptionPriceRounding"/> applied per order group exactly as <c>OpenerAutoExecutor</c> rounds
-/// its submit limit. A day whose chosen record cannot be replayed (missing leg quotes, unknown structure)
-/// yields a warning and NO trade — falling through to a lower-ranked record would replay a trade the live
-/// executor never picked.
+/// its submit limit. A pick that cannot be replayed (missing leg quotes, unknown structure, no capital at risk)
+/// yields a warning and ends that day's picks there — falling through to a later pick would replay a trade the
+/// live executor would not have reached.
 /// </summary>
 internal static class ProposalReplayLoader
 {
 	private static readonly TimeSpan MarketOpen = new(9, 30, 0);
 	private static readonly TimeSpan MarketClose = new(16, 0, 0);
 
-	/// <param name="includeBlocked">Also pick a cash-reserve-blocked or 0-contract record (replayed at qty 0), but only on a day with no
-	/// placeable one: <c>wa ai verify</c> compares what the watch picked, whether or not the account could size it. <c>--replay</c> leaves
-	/// it off, since such a proposal was never placed.</param>
-	public static (IReadOnlyList<ProposalReplayOpen> Opens, IReadOnlyList<string> Warnings) Load(string path, DateTime since, DateTime until, OpenerConfig opener, bool includeBlocked = false)
+	public static (IReadOnlyList<ProposalReplayOpen> Opens, IReadOnlyList<string> Warnings) Load(string path, DateTime since, DateTime until, OpenerConfig opener)
 	{
 		var opens = new List<ProposalReplayOpen>();
 		var warnings = new List<string>();
-		var decidedDates = new HashSet<DateTime>();
-		var blockedByDate = new Dictionary<DateTime, (JsonElement Root, DateTime OpenEt, int LineNo)>();
+		var closedDates = new HashSet<DateTime>();
 		var file = Path.GetFileName(path);
 		var lineNo = 0;
 
@@ -60,45 +59,39 @@ internal static class ProposalReplayLoader
 				var openEt = ParseEasternTs(Str(root, "ts"));
 				if (openEt == null || openEt.Value.Date < since.Date || openEt.Value.Date > until.Date) continue;
 				if (openEt.Value.TimeOfDay < MarketOpen || openEt.Value.TimeOfDay >= MarketClose) continue;
-				if (decidedDates.Contains(openEt.Value.Date)) continue;
+				if (closedDates.Contains(openEt.Value.Date)) continue;
 				if (string.Equals(Str(root, "mode"), "scan", StringComparison.OrdinalIgnoreCase)) continue;
+				// A tick's lower-ranked records: the executor places only the top pick of a tick.
+				if (Dec(root, "rank") is { } rank && rank != 1m) continue;
 				if (!opener.IsWithinEntryWindow(openEt.Value.TimeOfDay)) continue;
 
-				// Live-executor gates. `informational` is authoritative on records new enough to carry it; the
-				// score-vs-gate comparison covers older logs (exact for an unchanged config). Cash-blocked
-				// proposals render but are never placed; qty<1 can't size an order.
+				// The opener's score gate. `informational` is authoritative on records new enough to carry it; the
+				// score-vs-gate comparison covers older logs (exact for an unchanged config).
 				if (root.TryGetProperty("informational", out var inf) ? inf.ValueKind == JsonValueKind.True : (Dec(root, "finalScore") ?? 0m) < opener.MinScoreToOpen) continue;
-				var blocked = root.TryGetProperty("cashReserveBlocked", out var crb) && crb.ValueKind == JsonValueKind.True;
-				var qty = (int)(Dec(root, "qty") ?? 0m);
-				if (blocked || qty < 1)
-				{
-					if (includeBlocked && !blockedByDate.ContainsKey(openEt.Value.Date))
-						blockedByDate[openEt.Value.Date] = (root.Clone(), openEt.Value, lineNo);
-					continue;
-				}
 
-				// This record is the day's pick — from here on any failure produces a warning, not a fallback.
-				decidedDates.Add(openEt.Value.Date);
-				if (Build(root, openEt.Value, qty, $"{file}:{lineNo}", warnings) is { } open)
+				if (Build(root, openEt.Value, $"{file}:{lineNo}", warnings) is { } open)
 					opens.Add(open);
+				else
+					closedDates.Add(openEt.Value.Date);
 			}
 		}
-
-		foreach (var (date, (root, openEt, blockedLine)) in blockedByDate)
-			if (!decidedDates.Contains(date) && Build(root, openEt, 0, $"{file}:{blockedLine}", warnings) is { } open)
-				opens.Add(open);
-		opens.Sort((a, b) => a.OpenEt.CompareTo(b.OpenEt));
 		return (opens, warnings);
 	}
 
-	/// <summary>The replay open for a day's chosen record, or null with a warning when it cannot be replayed (unknown structure, no legs, a leg
-	/// without a stored quote) — never a fall-through to another record, which would replay a trade the live executor never picked.</summary>
-	private static ProposalReplayOpen? Build(JsonElement root, DateTime openEt, int qty, string where, List<string> warnings)
+	/// <summary>The replay open for a day's chosen record, or null with a warning when it cannot be replayed (unknown structure, no capital at
+	/// risk to size it by, no legs, a leg without a stored quote) — never a fall-through to another record, which would replay a trade the live
+	/// opener never picked.</summary>
+	private static ProposalReplayOpen? Build(JsonElement root, DateTime openEt, string where, List<string> warnings)
 	{
 		var structureName = Str(root, "structure");
 		if (!Enum.TryParse<OpenStructureKind>(structureName, ignoreCase: true, out var kind))
 		{
-			warnings.Add($"{where}: unknown structure '{structureName}' — no trade replayed for {openEt:yyyy-MM-dd}");
+			warnings.Add($"{where}: unknown structure '{structureName}' — {openEt:yyyy-MM-dd} replays no pick from here on");
+			return null;
+		}
+		if (Dec(root, "capitalAtRisk") is not { } capitalAtRisk)
+		{
+			warnings.Add($"{where}: record has no capitalAtRisk to size it by — {openEt:yyyy-MM-dd} replays no pick from here on");
 			return null;
 		}
 
@@ -110,7 +103,7 @@ internal static class ProposalReplayLoader
 
 		if (!root.TryGetProperty("legs", out var legsEl) || legsEl.ValueKind != JsonValueKind.Array)
 		{
-			warnings.Add($"{where}: record has no legs — no trade replayed for {openEt:yyyy-MM-dd}");
+			warnings.Add($"{where}: record has no legs — {openEt:yyyy-MM-dd} replays no pick from here on");
 			return null;
 		}
 
@@ -123,18 +116,19 @@ internal static class ProposalReplayLoader
 			if (symbol == null || action == null) { unpriced = "leg missing symbol/action"; break; }
 			if (!legQuotes.TryGetValue(symbol, out var quote) || (quote.Bid ?? quote.Ask) == null) { unpriced = $"no stored quote for leg {symbol}"; break; }
 			var mid = quote.Bid.HasValue && quote.Ask.HasValue ? (quote.Bid.Value + quote.Ask.Value) / 2m : (quote.Bid ?? quote.Ask)!.Value;
-			legs.Add(new ProposalLeg(action, symbol, (int)(Dec(l, "qty") ?? 1m), mid, mid));
+			// One contract per leg: the book sizes the pick, so the record's per-leg qty (scaled to the real account's size) does not apply.
+			legs.Add(new ProposalLeg(action, symbol, 1, mid, mid));
 		}
 		if (unpriced != null || legs.Count == 0)
 		{
-			warnings.Add($"{where}: {unpriced ?? "record has no legs"} — no trade replayed for {openEt:yyyy-MM-dd}");
+			warnings.Add($"{where}: {unpriced ?? "record has no legs"} — {openEt:yyyy-MM-dd} replays no pick from here on");
 			return null;
 		}
 
 		var ticker = Str(root, "ticker") ?? ParsingHelpers.ParseOptionSymbol(legs[0].Symbol)?.Root ?? "";
 		RoundGroupsToTick(legs, kind, ticker);
 		var spot = root.TryGetProperty("diagnostic", out var d2) && d2.ValueKind == JsonValueKind.Object ? Dec(d2, "spotAtEvaluation") ?? 0m : 0m;
-		return new ProposalReplayOpen(openEt, ticker, kind, qty, legs, spot, Dec(root, "rawScore"), Dec(root, "finalScore"));
+		return new ProposalReplayOpen(openEt, ticker, kind, Qty: null, legs, spot, Dec(root, "rawScore"), Dec(root, "finalScore"), CapitalAtRiskPerContract: capitalAtRisk);
 	}
 
 	/// <summary>Re-applies the executor's submit rounding: per order group (see <see cref="StructureOrderSplit"/>),

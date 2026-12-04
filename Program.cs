@@ -152,6 +152,7 @@ class Program
 				ai.AddCommand<AI.AIReplayCommand>("replay");
 				ai.AddCommand<AI.AIBacktestCommand>("backtest");
 				ai.AddCommand<AI.AIVerifyCommand>("verify");
+				ai.AddCommand<AI.AIPerformanceCommand>("performance");
 				ai.AddCommand<AI.AIHistoryCommand>("history");
 				ai.AddCommand<AI.Analysis.DipAnalysisCommand>("dip");
 				ai.AddCommand<AI.Open.ZeroDte.AIGateCommand>("gate");
