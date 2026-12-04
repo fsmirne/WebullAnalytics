@@ -6,7 +6,7 @@ namespace WebullAnalytics.AI;
 
 /// <summary>
 /// Console output of <c>wa ai verify</c>, in the backtest's style: one line per checked day, a Metric/Value summary, and with
-/// <c>--detail</c> a pick ledger (live and backtest rows per day, each backtest cell carrying its Δ vs live).
+/// <c>--detail</c> a pick ledger (live and backtest rows per day, with a Δ row (Live − BT) per day).
 /// Money convention matches the backtest ledger: per-share prices are signed cash (+credit, −debit).
 /// </summary>
 internal static class AIVerifyRenderer
@@ -50,7 +50,7 @@ internal static class AIVerifyRenderer
 			if (showStructure) cells.Add(Markup.Escape(live?.Structure ?? bt?.StrategyKind ?? "—"));
 			cells.AddRange([
 				live != null ? Markup.Escape(Legs(live)) : "[dim]—[/]",
-				bt == null ? "[dim]—[/]" : live != null && AIVerifyCommand.SameLegSet(live.Legs, bt.Legs) ? "[dim]=[/]" : Markup.Escape(Legs(bt)),
+				bt == null ? "[dim]—[/]" : Markup.Escape(Legs(bt)),
 				$"{Price(live?.NetPerShare)} / {Price(bt != null ? BtNetPerShare(bt) : null)}",
 				$"{Breakevens(live?.Breakevens)} / {Breakevens(bt?.Breakevens)}",
 				Verdict(r.Verdict),
@@ -79,7 +79,7 @@ internal static class AIVerifyRenderer
 		AnsiConsole.WriteLine();
 	}
 
-	/// <summary>Three aligned one-line rows per day — Live, BT, and Δ (BT − Live) — plus the unpinned BT on an early-open day, so
+	/// <summary>Three aligned one-line rows per day — Live, BT, and Δ (Live − BT, as wa ai performance reads) — plus the unpinned BT on an early-open day, so
 	/// every metric reads down a column the way the backtest's fill ledger does.</summary>
 	private static void RenderPickLedger(IReadOnlyList<VerifyRow> rows)
 	{
@@ -110,19 +110,19 @@ internal static class AIVerifyRenderer
 			}
 			if (bt != null)
 			{
-				table.AddRow(date, "BT", $"{bt.Date:HH:mm:ss}", BtLegs(bt, live), LegMids(BtLegQuotes(bt)),
+				table.AddRow(date, "BT", $"{bt.Date:HH:mm:ss}", Markup.Escape(Legs(bt)), LegMids(BtLegQuotes(bt)),
 					$"{bt.Spot:0.00}", Price(BtNetPerShare(bt)), Score(bt.FinalScore), Pct(bt.RepIv), "—", "—");
 				date = "";
 			}
 			if (live != null && bt != null)
 				table.AddRow("", "[dim]Δ[/]", Dim(MinutesDelta(live.TimestampEt, bt.Date)), Dim(Markup.Escape(r.Note)), "",
-					Dim(Delta(live.Spot > 0m ? bt.Spot - live.Spot : null, "+0.00;-0.00;0.00")),
-					Dim(Delta(BtNetPerShare(bt) - live.NetPerShare, "+0.00;-0.00;0.00")),
+					Dim(Delta(live.Spot > 0m ? live.Spot - bt.Spot : null, "+0.00;-0.00;0.00")),
+					Dim(Delta(live.NetPerShare - BtNetPerShare(bt), "+0.00;-0.00;0.00")),
 					Dim(Delta(Diff(live.FinalScore, bt.FinalScore), "+0.00000;-0.00000;0")),
 					Dim(Delta(Diff(live.RepIv, bt.RepIv) * 100m, "+0.00pt;-0.00pt;0pt")),
 					"", "");
 			if (r.BacktestEarlyOpen is { } early)
-				table.AddRow("", "[red]BT early[/]", $"{early.Date:HH:mm:ss}", BtLegs(early, live), LegMids(BtLegQuotes(early)),
+				table.AddRow("", "[red]BT early[/]", $"{early.Date:HH:mm:ss}", Markup.Escape(Legs(early)), LegMids(BtLegQuotes(early)),
 					$"{early.Spot:0.00}", Price(BtNetPerShare(early)), Score(early.FinalScore), Pct(early.RepIv), "—", "—");
 		}
 		AnsiConsole.Write(table);
@@ -135,8 +135,6 @@ internal static class AIVerifyRenderer
 
 	private static string Legs(BacktestFill bt) => BacktestSummaryRenderer.FormatLegDetail(bt.Legs.Select(l => l.Symbol));
 
-	private static string BtLegs(BacktestFill bt, LiveWatchProposal? live) =>
-		live != null && AIVerifyCommand.SameLegSet(live.Legs, bt.Legs) ? "[dim]= live[/]" : Markup.Escape(Legs(bt));
 
 	private static IEnumerable<(string Action, string Symbol, decimal? Price)> BtLegQuotes(BacktestFill bt) =>
 		bt.Legs.Select(l => (l.Side == Side.Buy ? "buy" : "sell", l.Symbol, (decimal?)l.PricePerShare));
@@ -148,11 +146,11 @@ internal static class AIVerifyRenderer
 			.OrderBy(l => l.Opt?.ExpiryDate).ThenBy(l => l.Opt?.Strike)
 			.Select(l => l.Price.HasValue ? Signed(l.Action.Equals("sell", StringComparison.OrdinalIgnoreCase) ? l.Price.Value : -l.Price.Value, "0.00") : "?"));
 
-	/// <summary>The backtest's entry vs live's, in whole minutes; blank when they share the minute (the backtest fills at the bar, live
+	/// <summary>Live's entry vs the backtest's, in whole minutes; blank when they share the minute (the backtest fills at the bar, live
 	/// seconds into it).</summary>
 	private static string MinutesDelta(DateTime live, DateTime bt)
 	{
-		var minutes = (int)(new DateTime(bt.Year, bt.Month, bt.Day, bt.Hour, bt.Minute, 0) - new DateTime(live.Year, live.Month, live.Day, live.Hour, live.Minute, 0)).TotalMinutes;
+		var minutes = (int)(new DateTime(live.Year, live.Month, live.Day, live.Hour, live.Minute, 0) - new DateTime(bt.Year, bt.Month, bt.Day, bt.Hour, bt.Minute, 0)).TotalMinutes;
 		return minutes != 0 ? $"{minutes:+0;-0}m" : "";
 	}
 
@@ -175,7 +173,7 @@ internal static class AIVerifyRenderer
 
 	private static string Dim(string markup) => markup.Length > 0 ? $"[dim]{markup}[/]" : "";
 
-	private static decimal? Diff(decimal? live, decimal? bt) => live.HasValue && bt.HasValue ? bt.Value - live.Value : null;
+	private static decimal? Diff(decimal? live, decimal? bt) => live.HasValue && bt.HasValue ? live.Value - bt.Value : null;
 
 	private static string Breakevens(IReadOnlyList<decimal>? bes) =>
 		bes == null || bes.Count == 0 ? "—" : string.Join("–", bes.Select(b => b.ToString("0.0", CultureInfo.InvariantCulture)));

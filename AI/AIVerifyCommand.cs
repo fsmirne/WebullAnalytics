@@ -275,7 +275,7 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 			var liveMinute = live != null ? MinuteOf(live.TimestampEt) : (TimeSpan?)null;
 			var pinned = await harness.RunDayAsync(dayDt, liveMinute, cancellation);
 			var unpinned = liveMinute > FirstEntryMinute(config.Opener) ? await harness.RunDayAsync(dayDt, null, cancellation) : null;
-			allRows.Add(CompareScoredDay(date, live, watchDay.EvalMinutes, pinned, unpinned, config.Indicators.StrikeStep, RateOn(env.RateHistory, dayDt)));
+			allRows.Add(CompareScoredDay(date, live, watchDay.EvalMinutes, FirstEntryMinute(config.Opener), pinned, unpinned, config.Indicators.StrikeStep, RateOn(env.RateHistory, dayDt)));
 		}
 		onDay(days.Count, days.Count, days[^1].Key.ToDateTime(TimeOnly.MinValue));
 		return allRows;
@@ -409,7 +409,7 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 	private static BacktestFill? FirstOpen(BacktestResult result) => result.Fills.FirstOrDefault(f => f.Kind == BacktestFillKind.Open);
 
 	private static VerifyRow CompareScoredDay(
-		DateOnly date, LiveWatchProposal? live, SortedSet<TimeSpan> evalMinutes,
+		DateOnly date, LiveWatchProposal? live, SortedSet<TimeSpan> evalMinutes, TimeSpan firstEntryMinute,
 		BacktestResult pinned, BacktestResult? unpinned, decimal strikeStep, double riskFreeRate)
 	{
 		var btOpen = FirstOpen(pinned);
@@ -433,7 +433,22 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 				: (VerifyVerdict.Mismatch, $"early: bt {early.Date:HH:mm} {(earlyDetail == "" ? "" : $"({earlyDetail})")}, pinned {(IsPass(verdict) ? "match" : detail)}");
 		}
 
+		if (LateWatchNote(evalMinutes, firstEntryMinute, unpinned != null ? FirstOpen(unpinned) : null) is { } late)
+			detail = JoinNote(late, detail);
 		return new VerifyRow(date, null, live, btOpen, verdict, detail, early);
+	}
+
+	/// <summary>The watch tolerates missing the first tick or so of the entry window (it ticks about once a minute); beyond this it was not running.</summary>
+	private static readonly TimeSpan LateWatchGrace = TimeSpan.FromMinutes(2);
+
+	/// <summary>"watch started HH:mm" when the day's first watch evaluation came more than <see cref="LateWatchGrace"/> after the entry window
+	/// opened, naming the unpinned backtest's earlier open the watch never saw. That open is not a divergence (the pinned comparison stands),
+	/// but the outage is a data failure the row must not hide (SPY.DC2 2026-12-02: first record 09:53:38, backtest open 09:30). Null otherwise.</summary>
+	internal static string? LateWatchNote(SortedSet<TimeSpan> evalMinutes, TimeSpan firstEntryMinute, BacktestFill? unpinnedOpen)
+	{
+		if (evalMinutes.Count == 0 || evalMinutes.Min - firstEntryMinute <= LateWatchGrace) return null;
+		var unseen = unpinnedOpen != null && MinuteOf(unpinnedOpen.Date) < evalMinutes.Min ? $", bt opened {unpinnedOpen.Date:HH:mm} unseen" : "";
+		return $"watch started {evalMinutes.Min:hh\\:mm}{unseen}";
 	}
 
 	/// <summary>The unpinned backtest's open when it fired before live's first open AND the live watch evaluated some minute in
@@ -496,7 +511,7 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 					// Check exact minute via offline CascadeReplaySession to see if the signal itself confirmed at live's minute.
 					var exactNote = await CheckExactMinuteCascadeAsync(ticker, dayDt, live, dayRate, () => replaySession, s => replaySession = s, cancellation);
 					verdict = VerifyVerdict.CadenceOffset;
-					detail = $"grid {(btOpen.Date - live.TimestampEt).TotalMinutes:+0;-0}m{exactNote}";
+					detail = $"grid {(live.TimestampEt - btOpen.Date).TotalMinutes:+0;-0}m{exactNote}";
 				}
 				else
 				{
@@ -631,9 +646,10 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 		if (gap > CurveMatchTolerance)
 			return (verdict, JoinNote(note, curveNote));
 		var spotDelta = btOpen.Spot - live.Spot;
+		// Notes read Live − Backtest, as wa ai performance's Δ does: how live's pick sat relative to the backtest's.
 		// A spot shift is strikes following spot on the same listings; a moved expiry is not something spot explains.
 		if (verdict == VerifyVerdict.Shift && SameLegShape(ParsePaired(liveLegs), ParsePaired(btLegs)) && IsSpotDriven(ParsePaired(liveLegs), ParsePaired(btLegs), spotDelta, step))
-			return (VerifyVerdict.SpotShift, JoinNote($"spot {spotDelta:+0.00;-0.00} → {note}", curveNote));
+			return (VerifyVerdict.SpotShift, JoinNote($"spot {-spotDelta:+0.00;-0.00} → {note}", curveNote));
 		return (VerifyVerdict.Match, JoinNote(note, curveNote));
 	}
 
@@ -666,8 +682,8 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 
 		var shifts = StrikeShifts(liveParsed, btParsed);
 		var strikeNote = shifts.All(s => s.Shift == 0m) ? ""
-			: shifts.Select(s => s.Shift).Distinct().Count() == 1 ? $"strike {shifts[0].Shift:+0.##;-0.##;0}"
-			: string.Join(", ", shifts.Select(s => $"{s.Action} {s.Shift:+0.##;-0.##;0}"));
+			: shifts.Select(s => s.Shift).Distinct().Count() == 1 ? $"strike {-shifts[0].Shift:+0.##;-0.##;0}"
+			: string.Join(", ", shifts.Select(s => $"{s.Action} {-s.Shift:+0.##;-0.##;0}"));
 		return (VerifyVerdict.Shift, JoinNote(expiryNote ?? "", strikeNote));
 	}
 

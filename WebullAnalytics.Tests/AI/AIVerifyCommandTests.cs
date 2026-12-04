@@ -86,7 +86,7 @@ public class AIVerifyCommandTests
 		var (verdict, detail) = AIVerifyCommand.ClassifyScoredComparison(live, bt, strikeStep: 1m, riskFreeRate: 0.04);
 
 		Assert.Equal(VerifyVerdict.Shift, verdict);
-		Assert.Equal("strike +2", detail);
+		Assert.Equal("strike -2", detail);
 	}
 
 	[Fact]
@@ -105,7 +105,7 @@ public class AIVerifyCommandTests
 		var (verdict, detail) = AIVerifyCommand.ClassifyScoredComparison(live, bt, strikeStep: 1m, riskFreeRate: 0.04);
 
 		Assert.Equal(VerifyVerdict.Shift, verdict);
-		Assert.Equal("buy 0, sell +1", detail);
+		Assert.Equal("buy 0, sell -1", detail);
 	}
 
 	[Fact]
@@ -124,7 +124,7 @@ public class AIVerifyCommandTests
 		var (verdict, detail) = AIVerifyCommand.ClassifyScoredComparison(live, bt, strikeStep: 1m, riskFreeRate: 0.04);
 
 		Assert.Equal(VerifyVerdict.Shift, verdict);
-		Assert.Equal("buy +1, sell +3", detail);
+		Assert.Equal("buy -1, sell -3", detail);
 	}
 
 	[Fact]
@@ -184,20 +184,30 @@ public class AIVerifyCommandTests
 	public void ClassifyScoredComparison_NeighborShortListingAndLongStrike_ReturnsShiftNotMismatch()
 	{
 		// SPY.DC2 2026-11-24: live short 707P 11/30, bt short 707P 12/01 (next daily listing), long 721P vs 723P on the same 12/18 listing,
-		// scores -14.31 / -14.16. Break-evens 724.6 / 725.4: the same trade one listing over, not a different trade.
+		// net -14.31 / -14.16 per share. Break-evens 724.6 / 725.4: the same trade one listing over, not a different trade.
 		var live = MakeProposal("LongDiagonal", [
 			new VerifyLeg("sell", "SPY261130P00707000", 7.07m),
 			new VerifyLeg("buy", "SPY261218P00721000", 21.37m)
-		], spot: 714.18m, finalScore: -14.31m, timestamp: new DateTime(2026, 11, 24, 9, 30, 42), repIv: 0.271m);
+		], spot: 714.18m, finalScore: 0.00495m, timestamp: new DateTime(2026, 11, 24, 9, 30, 42), repIv: 0.271m);
 		var bt = MakeBtOpen("LongDiagonal", [
 			new BacktestLegFill("SPY261201P00707000", Side.Sell, 1, 7.77m),
 			new BacktestLegFill("SPY261218P00723000", Side.Buy, 1, 21.91m)
-		], spot: 714.64m, finalScore: -14.16m, timestamp: new DateTime(2026, 11, 24, 9, 30, 0), repIv: 0.271m);
+		], spot: 714.64m, finalScore: 0.00362m, timestamp: new DateTime(2026, 11, 24, 9, 30, 0), repIv: 0.2723m);
 
 		var (verdict, note) = AIVerifyCommand.ClassifyScoredComparison(live, bt, strikeStep: 1m, riskFreeRate: 0.037);
 
 		Assert.Equal(VerifyVerdict.Shift, verdict);
-		Assert.StartsWith("sell exp 11/30→12/01 · buy +2, sell 0 · curve Δ", note);
+		Assert.StartsWith("sell exp 11/30→12/01 · buy -2, sell 0 · curve Δ", note);
+	}
+
+	[Fact]
+	public void LateWatchNote_NamesAWatchThatStartedLateAndTheOpenItNeverSaw()
+	{
+		var open = new TimeSpan(9, 30, 0);
+		var bt = MakeBtOpen("LongDiagonal", [], timestamp: new DateTime(2026, 12, 2, 9, 30, 0));
+		Assert.Equal("watch started 09:53, bt opened 09:30 unseen", AIVerifyCommand.LateWatchNote([new TimeSpan(9, 53, 0), new TimeSpan(9, 54, 0)], open, bt));
+		Assert.Equal("watch started 09:53", AIVerifyCommand.LateWatchNote([new TimeSpan(9, 53, 0)], open, null));
+		Assert.Null(AIVerifyCommand.LateWatchNote([new TimeSpan(9, 31, 0)], open, bt));   // 11-12: first tick 09:31:15, within the grace
 	}
 
 	[Fact]
@@ -337,7 +347,7 @@ public class AIVerifyCommandTests
 		var (verdict, note) = AIVerifyCommand.ClassifyScoredComparison(live, bt, strikeStep: 1m, riskFreeRate: CurveRate);
 
 		Assert.Equal(VerifyVerdict.SpotShift, verdict);
-		Assert.StartsWith("spot +1.45 → strike +2 · curve Δ", note);
+		Assert.StartsWith("spot -1.45 → strike -2 · curve Δ", note);
 	}
 
 	[Fact]
@@ -350,7 +360,7 @@ public class AIVerifyCommandTests
 		var (verdict, note) = AIVerifyCommand.ClassifyScoredComparison(live, bt, strikeStep: 1m, riskFreeRate: CurveRate);
 
 		Assert.Equal(VerifyVerdict.Match, verdict);
-		Assert.StartsWith("strike +1 · curve Δ", note);
+		Assert.StartsWith("strike -1 · curve Δ", note);
 	}
 
 	[Fact]
@@ -363,7 +373,7 @@ public class AIVerifyCommandTests
 		var (verdict, note) = AIVerifyCommand.ClassifyScoredComparison(live, bt, strikeStep: 1m, riskFreeRate: CurveRate);
 
 		Assert.Equal(VerifyVerdict.Shift, verdict);
-		Assert.StartsWith("buy -8, sell -1 · curve Δ", note);
+		Assert.StartsWith("buy +8, sell +1 · curve Δ", note);
 		Assert.True(AIVerifyCommand.CurveGap(live, bt, CurveRate) > AIVerifyCommand.CurveMatchTolerance);
 	}
 
