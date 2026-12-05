@@ -501,29 +501,6 @@ internal static class AIConfigLoader
 {
 	internal const string ConfigPath = "data/ai-config.json";
 
-	/// <summary>Loads and validates ai-config.json. Returns null (with stderr message) on any failure.</summary>
-	internal static AIConfig? Load()
-	{
-		var path = Program.ResolvePath(ConfigPath);
-		if (!File.Exists(path))
-		{
-			Console.Error.WriteLine($"Error: ai config not found at '{ConfigPath}'.");
-			Console.Error.WriteLine($"  Run: cp ai-config.example.json {ConfigPath} and edit.");
-			return null;
-		}
-
-		AIConfig? config;
-		try { config = JsonSerializer.Deserialize<AIConfig>(File.ReadAllText(path)); }
-		catch (JsonException ex) { Console.Error.WriteLine($"Error: failed to parse ai-config.json: {ex.Message}"); return null; }
-
-		if (config == null) { Console.Error.WriteLine("Error: ai-config.json is empty."); return null; }
-
-		var err = Validate(config);
-		if (err != null) { Console.Error.WriteLine($"Error: ai-config.json: {err}"); return null; }
-
-		return config;
-	}
-
 	/// <summary>Copies the realized-EV inputs from their canonical JSON homes (<c>rules.stopLoss</c>,
 	/// <c>rules.takeProfit</c>, top-level <c>execution</c>) into the opener's [JsonIgnore] bundle. The
 	/// candidate scorer receives only <see cref="OpenerConfig"/>, so this load-time copy is how it reaches
