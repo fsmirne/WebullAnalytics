@@ -59,7 +59,8 @@ internal sealed class LiveQuoteSource : IQuoteSource
 		// select different strikes/structures than the NBBO-back-solved backtest the 0DTE settings were tuned
 		// on. Re-basing here (the single seam both the opener and WatchLoop fetch through) makes live IV ≡
 		// backtest IV, and crucially makes the Webull and Schwab vendors comparable (both scored off the mid,
-		// not each vendor's own model IV). Vendor IV is kept as the fallback when the book is one-sided.
+		// not each vendor's own model IV). Both run the same OptionMath.WithQuoteIv: a two-sided book's vendor IV is the fallback only when
+		// the mid can't be inverted (deep ITM); a one-sided book gets no IV at all, since its vendor IV is anchored to no tradeable price.
 		// Record when this book was struck BEFORE the back-solve: ObservationInstant() reads it to tell a live premarket
 		// book (anchor today's open) from a prior session's leftover book (anchor last close). Schwab stamps every quote
 		// (quoteTimeInLong); Webull's QuoteTime is a last-trade time, so it clears the stamp and the clock rule applies.
@@ -170,29 +171,15 @@ internal sealed class LiveQuoteSource : IQuoteSource
 		return normalized;
 	}
 
-	/// <summary>Returns <paramref name="q"/> with ImpliedVolatility re-solved from the NBBO mid on the root's clock (matching the backtest).
-	/// When no mid can be solved (one-sided book, no spot, deep-ITM bid under intrinsic) the vendor's IV is kept but re-expressed on
-	/// the clock (<see cref="OptionMath.ClockSigma"/>): vendors quote calendar-time vols. The vendor's own number is preserved in
-	/// VendorImpliedVolatility and is always the conversion's source, so normalizing twice changes nothing.</summary>
+	/// <summary>Returns <paramref name="q"/> with its IV from <see cref="OptionMath.WithQuoteIv"/> — the same normalization the backtest's
+	/// QuotesQuoteSource applies — with time measured from when the book was struck: ObservationInstant() is now during RTH and the previous
+	/// session's close off-hours, the anchor TryMarketImpliedIv's callers use too, so scan and analyze agree on a frozen quote. A root with no
+	/// spot can't be solved (spot 0), so its quotes keep only a two-sided vendor IV.</summary>
 	private static OptionContractQuote BackSolveIvFromMid(string sym, OptionContractQuote q, IReadOnlyDictionary<string, decimal> spots)
 	{
 		var p = ParsingHelpers.ParseOptionSymbol(sym);
 		if (p is null || p.CallPut is not ("C" or "P")) return q;
-		// Anchor time to when the quotes were actually struck: ObservationInstant() returns DateTime.Now
-		// during RTH and the previous session's close off-hours/weekends — identical to the anchor that
-		// AnalyzePositionCommand/AnalyzeRiskCommand use when calling TryMarketImpliedIv, so the "cal" IV
-		// shown in scan output matches analyze output for the same frozen quote.
-		var t = MarketClock.Between(p.Root, OptionMath.ObservationInstant(), p.ExpiryDate.Date + OptionMath.MarketClose);
-		if (t.IsExpired) return q;
-		var vendorIv = q.VendorImpliedVolatility ?? q.ImpliedVolatility;
-		var vendorOnClock = vendorIv is > 0m ? q with { ImpliedVolatility = OptionMath.ClockSigma(vendorIv.Value, t), VendorImpliedVolatility = vendorIv } : q;
-		if (q.Bid is not (> 0m) || q.Ask is not (> 0m)) return vendorOnClock;        // one-sided / missing book → no mid to solve from
-		if (!ParsingHelpers.TryResolveForRoot(spots, p.Root, out var spot) || spot <= 0m) return vendorOnClock;
-		var mid = (q.Bid.Value + q.Ask.Value) / 2m;
-		if (mid <= 0m) return vendorOnClock;
-		// Skip deep-ITM legs whose bid doesn't cover intrinsic: the back-solved IV is noise-dominated.
-		if (q.Bid.Value <= OptionMath.Intrinsic(spot, p.Strike, p.CallPut)) return vendorOnClock;
-		var iv = OptionMath.ImpliedVol(spot, p.Strike, t, OptionMath.RiskFreeRate, mid, p.CallPut);
-		return q with { ImpliedVolatility = iv, VendorImpliedVolatility = vendorIv };
+		var spot = ParsingHelpers.TryResolveForRoot(spots, p.Root, out var s) ? s : 0m;
+		return OptionMath.WithQuoteIv(q, p, spot, MarketClock.Between(p.Root, OptionMath.ObservationInstant(), p.ExpiryDate.Date + OptionMath.MarketClose));
 	}
 }

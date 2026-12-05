@@ -63,8 +63,10 @@ public class QuoteRemarkTests
 	}
 
 	[Fact]
-	public void OneSidedQuote_HoldsItsOwnIv_AndANoIvQuoteIsCountedUnpriced()
+	public void OneSidedQuote_HasNoVolToHold_PassesThroughAndIsCountedUnpriced()
 	{
+		// A one-sided book's IV — even one it arrives carrying — is anchored to no tradeable price (OptionMath.QuoteIv), so there is no
+		// sticky vol to move it by: it passes through unchanged and counts as unpriced, like a quote with no IV at all.
 		var oneSidedSym = MatchKeys.OccSymbol("SPY", Expiry, 700m, "C");
 		var oneSided = new OptionContractQuote(oneSidedSym, null, null, 20m, null, null, null, null, ImpliedVolatility: Sigma);
 		var noIvSym = MatchKeys.OccSymbol("SPY", Expiry, 710m, "C");
@@ -72,12 +74,9 @@ public class QuoteRemarkTests
 
 		var remarked = QuoteRemark.StickyStrike(new Dictionary<string, OptionContractQuote> { [oneSidedSym] = oneSided, [noIvSym] = noIv }, "SPY", 697m, 705m, out var unpriced);
 
-		var t = Time("SPY");
-		var shift = OptionMath.BlackScholes(705m, 700m, t, OptionMath.RiskFreeRate, Sigma, "C") - OptionMath.BlackScholes(697m, 700m, t, OptionMath.RiskFreeRate, Sigma, "C");
-		Assert.Equal(20m + shift, remarked[oneSidedSym].Ask!.Value, 3);
-		Assert.Null(remarked[oneSidedSym].Bid);
+		Assert.Same(oneSided, remarked[oneSidedSym]);
 		Assert.Same(noIv, remarked[noIvSym]);
-		Assert.Equal(1, unpriced);
+		Assert.Equal(2, unpriced);
 	}
 
 	[Fact]

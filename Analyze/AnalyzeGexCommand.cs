@@ -576,19 +576,13 @@ internal sealed class AnalyzeGexCommand : AsyncCommand<AnalyzeGexSettings>
 			var prior = new Dictionary<(DateTime, decimal, bool), PriorContract>();
 			if (snapshot.Spot is not > 0m) return (d, prior);
 			var spot = snapshot.Spot.Value;
-			var asOf = snapshot.TsEt ?? d.Date + AnalyzeGexSettings.RthClose;
+			var asOf = snapshot.AsOf(d);
 			foreach (var (sym, q) in snapshot.Quotes)
 			{
 				var p = ParsingHelpers.ParseOptionSymbol(sym);
 				if (p == null || !string.Equals(p.Root, ticker, StringComparison.OrdinalIgnoreCase) || q.OpenInterest is not { } o || p.ExpiryDate.Date < d.Date) continue;
 				var t = GexMatrix.TimeToExpiry(p.Root, asOf, p.ExpiryDate);
-				var iv = OptionMath.TrustedVendorIv(q) ?? 0m;
-				if (iv <= 0m && q.Bid is > 0m && q.Ask is > 0m)
-				{
-					var solved = OptionMath.ImpliedVol(spot, p.Strike, t, OptionMath.RiskFreeRate, (q.Bid.Value + q.Ask.Value) / 2m, p.CallPut);
-					if (solved > 0.011m && solved < 4.99m) iv = solved;
-				}
-				if (iv <= 0m) continue;
+				if (OptionMath.QuoteIv(q, p, spot, t) is not { } iv) continue;
 				prior[(p.ExpiryDate.Date, p.Strike, p.CallPut == "C")] = new PriorContract(o, Math.Abs(OptionMath.Delta(spot, p.Strike, t, OptionMath.RiskFreeRate, iv, p.CallPut)));
 			}
 			return (d, prior);
@@ -605,6 +599,14 @@ internal sealed class AnalyzeGexCommand : AsyncCommand<AnalyzeGexSettings>
 	internal sealed record OiSnapshot(decimal? Spot, DateTime? TsEt, Dictionary<string, OptionContractQuote> Quotes)
 	{
 		public void Deconstruct(out decimal? spot, out Dictionary<string, OptionContractQuote> quotes) => (spot, quotes) = (Spot, Quotes);
+
+		/// <summary>The instant the snapshot's book was struck: its own stamp, else <paramref name="day"/>'s 16:00 close.</summary>
+		public DateTime AsOf(DateTime day) => TsEt ?? day.Date + AnalyzeGexSettings.RthClose;
+
+		/// <summary>A snapshot contract's IV as of the snapshot itself — its spot, its instant, GexMatrix's day-floored clock — through
+		/// <see cref="OptionMath.QuoteIv"/>. Null without a spot, or when the contract's book yields none.</summary>
+		public decimal? IvOf(OptionContractQuote quote, OptionParsed parsed, DateTime day)
+			=> Spot is > 0m ? OptionMath.QuoteIv(quote, parsed, Spot.Value, GexMatrix.TimeToExpiry(parsed.Root, AsOf(day), parsed.ExpiryDate)) : null;
 	}
 
 	/// <summary>True when the chain's open interest is unusable: no contract carries any, or every expiry after
@@ -661,12 +663,12 @@ internal sealed class AnalyzeGexCommand : AsyncCommand<AnalyzeGexSettings>
 		return new OiSnapshot(spot, tsEt, quotes);
 	}
 
-	/// <summary>--exante: replaces every mapped-expiry contract's IV with the prior trading day's snapshot value (falling back
-	/// to a back-solve from the prior day's captured mid at the prior day's spot). The data/oi EOD snapshot stores
-	/// iv = null for the own-day expiry, so GexMatrix.Build otherwise back-solves 0DTE IVs from POST-session mids at
-	/// each bucket's historical spot — which leaks the day's outcome into every column (a put that finished ITM has a
-	/// fat EOD mid, back-solves to an inflated IV, and its gamma re-shapes by where the day closed). Contracts with no
-	/// usable prior-day IV or mid are removed so Build cannot fall back to the leaky same-day solve.</summary>
+	/// <summary>--exante: replaces every mapped-expiry contract's IV with its IV in the prior trading day's snapshot, as of that snapshot
+	/// (<see cref="OiSnapshot.IvOf"/>: the prior book's mid back-solve at the prior spot, else its two-sided snapshot IV). The data/oi EOD
+	/// snapshot stores iv = null for the own-day expiry, so GexMatrix.Build otherwise back-solves 0DTE IVs from POST-session mids at each
+	/// bucket's historical spot — which leaks the day's outcome into every column (a put that finished ITM has a fat EOD mid, back-solves
+	/// to an inflated IV, and its gamma re-shapes by where the day closed). The heatmap builds with pinnedIvs so these stand; contracts
+	/// with no prior-day IV are removed so Build cannot fall back to the leaky same-day solve.</summary>
 	internal static bool ApplyExanteIvs(string ticker, DateTime date, DateTime expiry, Dictionary<string, OptionContractQuote> quotes)
 	{
 		var dir = Program.ResolvePath($"data/oi/{ticker}");
@@ -682,48 +684,30 @@ internal sealed class AnalyzeGexCommand : AsyncCommand<AnalyzeGexSettings>
 		}
 
 		var priorPath = Program.ResolvePath($"data/oi/{ticker}/{priorDate:yyyy-MM-dd}.jsonl");
-		var (priorSpot, priorQuotes) = LoadOiSnapshot(priorPath);
-		if (priorQuotes.Count == 0)
+		var prior = LoadOiSnapshot(priorPath);
+		if (prior.Quotes.Count == 0)
 		{
 			AnsiConsole.MarkupLine($"[red]--exante: empty prior data/oi snapshot {Markup.Escape(priorPath)}.[/]");
 			return false;
 		}
 
-		// The solve is priced as of the PRIOR day (its spot, its EOD mids, both stamped near that day's close), so
-		// time-to-expiry runs close-to-close: whole calendar days, which IS the true clock here — matching the
-		// clock-accurate GexMatrix.TimeToExpiry convention without needing an intraday instant. (Scraper-written
-		// snapshots are morning captures, overstating this by ~⅔ of a day; accepted, the solve stays two-sided.)
-		var timeYears = MarketClock.CloseToClose(ticker, priorDate.Value, expiry, minDays: 1);
-		int applied = 0, solved = 0, dropped = 0;
+		int applied = 0, dropped = 0;
 		foreach (var sym in quotes.Keys.ToList())
 		{
 			var parsed = ParsingHelpers.ParseOptionSymbol(sym);
 			if (parsed == null || !ParsingHelpers.RootsMatchForAggregation(parsed.Root, ticker, expiry) || parsed.ExpiryDate.Date != expiry.Date) continue; // only the mapped expiry is rendered
-			var iv = 0m;
-			if (priorQuotes.TryGetValue(sym, out var prior))
+			if (prior.Quotes.TryGetValue(sym, out var pq) && prior.IvOf(pq, parsed, priorDate.Value) is { } iv)
 			{
-				iv = prior.ImpliedVolatility ?? 0m;
-				if (iv > 0m)
-					applied++;
-				else if (priorSpot.HasValue && priorSpot.Value > 0m && !string.IsNullOrEmpty(parsed.CallPut))
-				{
-					var mid = prior.Bid.HasValue && prior.Ask.HasValue && prior.Bid.Value > 0m && prior.Ask.Value > 0m ? (prior.Bid.Value + prior.Ask.Value) / 2m : prior.LastPrice ?? 0m;
-					if (mid > 0m)
-					{
-						var s = OptionMath.ImpliedVol(priorSpot.Value, parsed.Strike, timeYears, OptionMath.RiskFreeRate, mid, parsed.CallPut);
-						if (s > 0.011m && s < 4.99m) { iv = s; solved++; }
-					}
-				}
-			}
-			if (iv > 0m)
 				quotes[sym] = quotes[sym] with { ImpliedVolatility = iv };
+				applied++;
+			}
 			else
 			{
 				quotes.Remove(sym);
 				dropped++;
 			}
 		}
-		AnsiConsole.MarkupLine($"[dim]--exante: {expiry:yyyy-MM-dd} IVs from {Markup.Escape(priorPath)} ({applied} snapshot IVs, {solved} back-solved from prior-day mids, {dropped} contract(s) dropped).[/]");
+		AnsiConsole.MarkupLine($"[dim]--exante: {expiry:yyyy-MM-dd} IVs from {Markup.Escape(priorPath)} ({applied} applied, {dropped} contract(s) dropped).[/]");
 		return true;
 	}
 
@@ -1722,7 +1706,7 @@ internal sealed class AnalyzeGexCommand : AsyncCommand<AnalyzeGexSettings>
 
 			// asOf is the OBSERVATION instant (the bucket on --date), not the expiry — that is what gives Build the
 			// right time-to-expiry once the mapped expiry is allowed to sit days ahead of the session being replayed.
-			var m = GexMatrix.Build(bucketQuotes, ticker, spot.Value, date.Date + mark, expiryFilter: expiry, strikeRangeFraction, maxDteDays: dte, maxStrikes);
+			var m = GexMatrix.Build(bucketQuotes, ticker, spot.Value, date.Date + mark, expiryFilter: expiry, strikeRangeFraction, maxDteDays: dte, maxStrikes, pinnedIvs: exante || vendorIvs);
 			var cells = new Dictionary<decimal, GexCell>();
 			foreach (var strike in m.Strikes)
 				if (m.Cells.TryGetValue((expiry, strike), out var c)) cells[strike] = c;
@@ -1734,7 +1718,7 @@ internal sealed class AnalyzeGexCommand : AsyncCommand<AnalyzeGexSettings>
 			hours.Add((mark, spot.Value, cells, grav, cent, pull, callWall, putWall));
 			if (withVexNow)
 			{
-				var vmB = GexMatrix.Build(bucketQuotes, ticker, spot.Value, date.Date + mark, expiryFilter: expiry, strikeRangeFraction, maxDteDays: dte, maxStrikes, GreekKind.Vanna);
+				var vmB = GexMatrix.Build(bucketQuotes, ticker, spot.Value, date.Date + mark, expiryFilter: expiry, strikeRangeFraction, maxDteDays: dte, maxStrikes, GreekKind.Vanna, pinnedIvs: exante || vendorIvs);
 				var vCells = new Dictionary<decimal, GexCell>();
 				foreach (var strike in vmB.Strikes)
 					if (vmB.Cells.TryGetValue((expiry, strike), out var vc)) vCells[strike] = vc;
@@ -2023,7 +2007,9 @@ internal sealed class AnalyzeGexCommand : AsyncCommand<AnalyzeGexSettings>
 			foreach (var c in _contracts)
 			{
 				if (_cache.NbboAt(c.ContractSymbol, instantEt - QuoteStoreCache.BookLag) is not { } nbbo || nbbo.Bid <= 0m || nbbo.Ask <= 0m) continue;
-				set[c.ContractSymbol] = c with { Bid = nbbo.Bid, Ask = nbbo.Ask, ImpliedVolatility = null };
+				// Both IV fields cleared: the minute's book is solved on its own (OptionMath.QuoteIv); a vendor IV left from the snapshot or a
+				// later live fetch would otherwise stand in for a book it was never quoted against.
+				set[c.ContractSymbol] = c with { Bid = nbbo.Bid, Ask = nbbo.Ask, ImpliedVolatility = null, VendorImpliedVolatility = null };
 			}
 			return set;
 		}
@@ -2084,11 +2070,11 @@ internal sealed class AnalyzeGexCommand : AsyncCommand<AnalyzeGexSettings>
 		var result = new List<(TimeSpan, Dictionary<string, OptionContractQuote>)>();
 		var path = Program.ResolvePath($"data/iv/{ticker}/{date:yyyy-MM-dd}.csv");
 		if (!File.Exists(path)) return result;
-		var bySpec = new Dictionary<(decimal Strike, string Right), OptionContractQuote>();
+		var bySpec = new Dictionary<(decimal Strike, string Right), (OptionContractQuote Quote, OptionParsed Parsed)>();
 		foreach (var (sym, q) in chain)
 		{
 			var p = ParsingHelpers.ParseOptionSymbol(sym);
-			if (p != null && ParsingHelpers.RootsMatchForAggregation(p.Root, ticker, expiry) && p.ExpiryDate.Date == expiry.Date && !string.IsNullOrEmpty(p.CallPut)) bySpec[(p.Strike, p.CallPut)] = q;
+			if (p != null && ParsingHelpers.RootsMatchForAggregation(p.Root, ticker, expiry) && p.ExpiryDate.Date == expiry.Date && !string.IsNullOrEmpty(p.CallPut)) bySpec[(p.Strike, p.CallPut)] = (q, p);
 		}
 		if (bySpec.Count == 0) return result;
 		var expiryStr = expiry.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
@@ -2098,7 +2084,8 @@ internal sealed class AnalyzeGexCommand : AsyncCommand<AnalyzeGexSettings>
 			var f = line.Split(',');
 			if (f.Length < 11 || !string.Equals(f[2], source, StringComparison.OrdinalIgnoreCase) || f[3] != expiryStr) continue;
 			if (!TimeSpan.TryParseExact(f[1], @"hh\:mm\:ss", CultureInfo.InvariantCulture, out var ts)) continue;
-			if (!decimal.TryParse(f[4], NumberStyles.Any, CultureInfo.InvariantCulture, out var strike) || !bySpec.TryGetValue((strike, f[5]), out var baseQuote)) continue;
+			if (!decimal.TryParse(f[4], NumberStyles.Any, CultureInfo.InvariantCulture, out var strike) || !bySpec.TryGetValue((strike, f[5]), out var spec)) continue;
+			var (baseQuote, captureSpec) = spec;
 			decimal? Num(string s) => decimal.TryParse(s, NumberStyles.Any, CultureInfo.InvariantCulture, out var v) ? v : null;
 			if (!byTs.TryGetValue(ts, out var slice)) byTs[ts] = slice = new Dictionary<string, OptionContractQuote>(StringComparer.OrdinalIgnoreCase);
 			// LastPrice is nulled: the dump doesn't persist it, and letting the CURRENT fetch's last price serve as a
@@ -2106,7 +2093,12 @@ internal sealed class AnalyzeGexCommand : AsyncCommand<AnalyzeGexSettings>
 			// Volume likewise: rows written before the column existed (pre-2026-08-18 files, or a writer not yet
 			// restarted) have 11 fields — their volume is UNKNOWN, and inheriting the current fetch's cumulative
 			// count would hand the tape a same-instant total wearing an old timestamp.
-			slice[baseQuote.ContractSymbol] = baseQuote with { Bid = Num(f[6]), Ask = Num(f[7]), ImpliedVolatility = Num(f[8]), OpenInterest = long.TryParse(f[9], NumberStyles.Integer, CultureInfo.InvariantCulture, out var oi) ? oi : null, LastPrice = null, Volume = f.Length >= 12 && long.TryParse(f[11], NumberStyles.Integer, CultureInfo.InvariantCulture, out var vol) ? vol : null };
+			// The captured vendor IV is the slice's vendor value (VendorImpliedVolatility) — never the current fetch's — and its prepared IV is
+			// that vendor IV vetted against the captured book and put on the clock at the capture instant (QuoteIv's vendor branch, without
+			// the mid solve): what --captured replays as-is (pinnedIvs), while the running-day rebuild still re-solves the captured book.
+			var captured = baseQuote with { Bid = Num(f[6]), Ask = Num(f[7]), ImpliedVolatility = Num(f[8]), VendorImpliedVolatility = null, OpenInterest = long.TryParse(f[9], NumberStyles.Integer, CultureInfo.InvariantCulture, out var oi) ? oi : null, LastPrice = null, Volume = f.Length >= 12 && long.TryParse(f[11], NumberStyles.Integer, CultureInfo.InvariantCulture, out var vol) ? vol : null };
+			var vendorOnClock = OptionMath.QuoteIv(captured, captureSpec, 0m, MarketClock.Between(captureSpec.Root, date.Date + ts, expiry.Date + OptionMath.MarketClose));
+			slice[baseQuote.ContractSymbol] = captured with { ImpliedVolatility = vendorOnClock, VendorImpliedVolatility = captured.ImpliedVolatility };
 		}
 		foreach (var kv in byTs) result.Add((kv.Key, kv.Value));
 		return result;
@@ -2584,7 +2576,8 @@ internal sealed class GexMatrix
 		decimal strikeRangeFraction,
 		int maxDteDays,
 		int maxStrikes,
-		GreekKind greek = GreekKind.Gamma)
+		GreekKind greek = GreekKind.Gamma,
+		bool pinnedIvs = false)
 	{
 		var minStrike = spot * (1m - strikeRangeFraction);
 		var maxStrike = spot * (1m + strikeRangeFraction);
@@ -2631,31 +2624,14 @@ internal sealed class GexMatrix
 			maxPainContribs.Add((parsed.ExpiryDate.Date, parsed.Strike, timeYears, 0m, q.OpenInterest.Value, isCall, q.Volume ?? 0L));
 			if (parsed.Strike < minStrike || parsed.Strike > maxStrike) continue;
 
-			// Vendor IV is taken only from a live two-sided book (see OptionMath.TrustedVendorIv). Without that
-			// guard the heatmap is at the mercy of dead books, and an expiry-day evening — exactly when this
-			// command gets run — is full of them: Schwab quoted the just-expired SPCX 110P at no-bid/0.01-ask
-			// with IV 887%, which cut that strike's dollar gamma from $13.4M to $1.0M and reshuffled the ladder.
-			//
-			// The data/oi EOD snapshot stores iv = null for every contract on its OWN expiry day: the Python
-			// back-solve degenerates at T≈0 against the 16:00 stamp, so the entire 0DTE expiry would otherwise
-			// vanish (and `analyze gex` falls through to the next day). Back-solve the IV from the captured mid
-			// at the (already day-floored) timeYears so the 0DTE — which still carries real OI + bid/ask — survives.
-			// That solve is now also the fallback for an untrusted vendor IV; it needs a two-sided book itself,
-			// so a genuinely dead contract solves to nothing and drops out instead of contributing phantom gamma.
-			var iv = OptionMath.TrustedVendorIv(q) ?? 0m;
-			if (iv <= 0m && !string.IsNullOrEmpty(parsed.CallPut))
-			{
-				var mid = q.Bid.HasValue && q.Ask.HasValue && q.Bid.Value > 0m && q.Ask.Value > 0m
-					? (q.Bid.Value + q.Ask.Value) / 2m
-					: q.LastPrice ?? 0m;
-				if (mid > 0m)
-				{
-					var solved = OptionMath.ImpliedVol(spot, parsed.Strike, timeYears, OptionMath.RiskFreeRate, mid, parsed.CallPut);
-					if (solved > 0.011m && solved < 4.99m) iv = solved;
-				}
-			}
-			if (iv <= 0m && q.HistoricalVolatility is > 0m) iv = q.HistoricalVolatility.Value;
-			if (iv <= 0m) continue;
+			// OptionMath.QuoteIv at the (day-floored) timeYears: the mid back-solve, else a two-sided vendor IV. The floor keeps the data/oi
+			// EOD snapshot's own-day expiry alive (it stores iv = null there and its 16:00 stamp leaves T≈0). A dead book — one-sided, or a
+			// vendor IV anchored to no tradeable price (the just-expired SPCX 110P: no bid / 0.01 ask, IV 887%, which cut that strike's dollar
+			// gamma from $13.4M to $1.0M) — gets no IV and drops out rather than contributing phantom gamma.
+			// pinnedIvs (--exante, --captured, the cascade's causal chain): a quote's ImpliedVolatility, where set, is an IV its loader already
+			// resolved on the clock (prior-day values, the archived vendor surface) and is what the panel replays — solving this bucket's book
+			// would replace exactly what the mode exists to show. Quotes it left without one go through QuoteIv like any other.
+			if ((pinnedIvs && q.ImpliedVolatility is > 0m ? q.ImpliedVolatility : OptionMath.QuoteIv(q, parsed, spot, timeYears)) is not { } iv) continue;
 
 			var dollarGex = greek == GreekKind.Vanna
 				? OptionMath.Vanna(spot, parsed.Strike, timeYears, OptionMath.RiskFreeRate, iv) * q.OpenInterest.Value * 100m * spot * 0.01m

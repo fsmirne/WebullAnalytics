@@ -1,5 +1,6 @@
 using Microsoft.Data.Sqlite;
 using WebullAnalytics.AI.Backtest;
+using WebullAnalytics.Pricing;
 using WebullAnalytics.Api;
 using Xunit;
 
@@ -59,6 +60,26 @@ public class QuotesQuoteSourceGroupFallbackTests : IDisposable
 		// The two-sided leg keeps its real quote untouched.
 		Assert.Equal(1.20m, farQuote!.Bid);
 		Assert.Equal(1.22m, farQuote.Ask);
+	}
+
+	[Fact]
+	public async Task Iv_IsTheSharedQuoteIv_AtTheRawSpotAndTheBookInstant()
+	{
+		// The backtest's quote IV is OptionMath.QuoteIv — the normalization live applies — on the raw spot, with time from the book
+		// instant to the expiry close (not close-to-close whole days). A one-sided print gets none: its lone side is not a mid.
+		var dbPath = WriteRawStore(
+			(Near, StrikeMilli: 590000, BidTicks: 0, AskTicks: 30000),
+			(Far, StrikeMilli: 580000, BidTicks: 12000, AskTicks: 12200));
+		var (bars, iv) = BuildSpyCaches(spyOpen: 635.35m);
+		var quotes = new QuotesQuoteSource(bars, new QuoteStoreCache(dbPath), new BacktestQuoteSource(bars, iv));
+
+		var snap = await quotes.GetQuotesAsync(AsOf, new HashSet<string>(new[] { Near, Far }, StringComparer.OrdinalIgnoreCase), new HashSet<string>(new[] { "SPY" }, StringComparer.OrdinalIgnoreCase), CancellationToken.None);
+
+		Assert.Null(snap.Options[Near].ImpliedVolatility);
+		var far = ParsingHelpers.ParseOptionSymbol(Far)!;
+		var expected = OptionMath.MidImpliedVol(snap.Options[Far], far, 635.35m, MarketClock.Between("SPY", QuoteStoreCache.BookInstant(AsOf), Expiry + OptionMath.MarketClose));
+		Assert.NotNull(expected);
+		Assert.Equal(expected, snap.Options[Far].ImpliedVolatility);
 	}
 
 	[Fact]

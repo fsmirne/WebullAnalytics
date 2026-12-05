@@ -130,15 +130,8 @@ internal sealed class CompleteCondorRule : IManagementRule
 			if (side == "P" && p.Strike >= spot) continue;
 			if (q.Bid == null || q.Ask == null) continue;
 
-			decimal iv;
-			if (q.ImpliedVolatility is decimal qiv && qiv > 0m) iv = qiv;
-			else
-			{
-				var mid = (q.Bid.Value + q.Ask.Value) / 2m;
-				if (mid <= 0m) continue;
-				iv = OptionMath.ImpliedVol(spot, p.Strike, timeYears, OptionMath.RiskFreeRate, mid, side);
-				if (iv <= 0m || iv > 5m) continue;
-			}
+			// The quote source's OptionMath.QuoteIv; a strike it left without one has no usable book.
+			if (q.ImpliedVolatility is not { } iv || iv <= 0m) continue;
 			var delta = Math.Abs(OptionMath.Delta(spot, p.Strike, timeYears, OptionMath.RiskFreeRate, iv, side));
 			if (delta < _config.ShortDeltaMin || delta > _config.ShortDeltaMax) continue;
 

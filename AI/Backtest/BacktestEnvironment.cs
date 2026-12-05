@@ -99,7 +99,7 @@ internal sealed record BacktestEnvironment(
 		// spot at the book instant), so both read the same bars.
 		var intradayBars = new IntradayBarCache(BacktestRunner.NoopIntradayFetcher);
 		var quotes = new QuotesQuoteSource(
-			bars, quoteStore, parametric, dividendsByRoot: dividendsByRoot, oiCache: oiCache,
+			bars, quoteStore, parametric, oiCache: oiCache,
 			openerConfig: config.Opener, defaultIv: config.Indicators.IvDefaultPct, strikeStep: config.Indicators.StrikeStep, intradayBars: intradayBars);
 		return new BacktestEnvironment(bars, closes, dividendsByRoot, rateHistory, quoteStore, intradayBars, quotes);
 	}

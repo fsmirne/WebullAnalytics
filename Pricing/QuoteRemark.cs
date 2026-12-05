@@ -8,8 +8,8 @@ namespace WebullAnalytics.Pricing;
 internal static class QuoteRemark
 {
 	/// <summary>Returns <paramref name="quotes"/> with every <paramref name="root"/> quote (or its SPX/SPXW sibling) moved from
-	/// <paramref name="fromSpot"/> to <paramref name="toSpot"/>. Each contract's vol is solved from its two-sided mid at
-	/// <paramref name="fromSpot"/> (else its existing IV) on the same clock as the live IV back-solve, and its bid, ask and last
+	/// <paramref name="fromSpot"/> to <paramref name="toSpot"/>. Each contract's vol is <see cref="OptionMath.QuoteIv"/> at
+	/// <paramref name="fromSpot"/> (the mid back-solve, else a two-sided book's vendor IV) on the live clock, and its bid, ask and last
 	/// shift by the model's price change at that vol; the spread width is kept. The returned IV is that sticky vol, so a later
 	/// back-solve at <paramref name="toSpot"/> recovers it. A quote with no vol to hold, or past expiry, passes through
 	/// unchanged — <paramref name="unpriced"/> counts the ones that had a price to move.</summary>
@@ -36,14 +36,10 @@ internal static class QuoteRemark
 
 		var twoSided = q.Bid is > 0m && q.Ask is > 0m && q.Ask.Value >= q.Bid.Value;
 		var mid = twoSided ? (q.Bid!.Value + q.Ask!.Value) / 2m : 0m;
-		// Same guard as the live back-solve: a deep-ITM bid under intrinsic makes the solved vol noise.
-		var sigma = twoSided && q.Bid!.Value > OptionMath.Intrinsic(fromSpot, p.Strike, p.CallPut)
-			? OptionMath.ImpliedVol(fromSpot, p.Strike, t, OptionMath.RiskFreeRate, mid, p.CallPut)
-			: q.ImpliedVolatility;
-		if (sigma is not > 0m) return null;
+		if (OptionMath.QuoteIv(q, p, fromSpot, t) is not { } sigma) return null;
 
-		var shift = OptionMath.BlackScholes(toSpot, p.Strike, t, OptionMath.RiskFreeRate, sigma.Value, p.CallPut)
-				  - OptionMath.BlackScholes(fromSpot, p.Strike, t, OptionMath.RiskFreeRate, sigma.Value, p.CallPut);
+		var shift = OptionMath.BlackScholes(toSpot, p.Strike, t, OptionMath.RiskFreeRate, sigma, p.CallPut)
+				  - OptionMath.BlackScholes(fromSpot, p.Strike, t, OptionMath.RiskFreeRate, sigma, p.CallPut);
 
 		decimal? bid, ask;
 		if (twoSided)

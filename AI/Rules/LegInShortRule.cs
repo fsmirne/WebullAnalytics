@@ -66,7 +66,7 @@ internal sealed class LegInShortRule : IManagementRule
 		if (dte < _config.MinDTE) return null;
 
 		// Compute long-leg delta. Need an IV estimate; prefer quote-supplied, fall back to back-solve from mid.
-		var longIv = ResolveIv(longLeg, spot, ctx);
+		var longIv = CandidateScorer.ResolveIv(longLeg.Symbol, ctx.Quotes, 0.40m);
 		var expiryTime = longLeg.Expiry.Value.Date + OptionMath.MarketClose;
 		var timeYears = MarketClock.Between(position.Ticker, ctx.Now, expiryTime);
 		if (timeYears.IsExpired) return null;
@@ -151,16 +151,8 @@ internal sealed class LegInShortRule : IManagementRule
 
 			if (q.Bid == null || q.Ask == null) continue;
 
-			// Estimate this strike's delta using its own IV (or back-solved from mid).
-			decimal iv;
-			if (q.ImpliedVolatility is decimal qiv && qiv > 0m) iv = qiv;
-			else
-			{
-				var mid = (q.Bid.Value + q.Ask.Value) / 2m;
-				if (mid <= 0m) continue;
-				iv = OptionMath.ImpliedVol(spot, p.Strike, timeYears, OptionMath.RiskFreeRate, mid, p.CallPut);
-				if (iv <= 0m || iv > 5m) continue;
-			}
+			// This strike's delta at its own IV — the quote source's OptionMath.QuoteIv; a strike it left without one has no usable book.
+			if (q.ImpliedVolatility is not { } iv || iv <= 0m) continue;
 			var delta = OptionMath.Delta(spot, p.Strike, timeYears, OptionMath.RiskFreeRate, iv, p.CallPut);
 			var absDelta = Math.Abs(delta);
 			if (Math.Abs(absDelta - _config.TargetShortDelta) > _config.ShortDeltaTolerance) continue;
@@ -172,26 +164,4 @@ internal sealed class LegInShortRule : IManagementRule
 		return (bestSymbol, bestQuote, bestDelta);
 	}
 
-	private static decimal ResolveIv(PositionLeg leg, decimal spot, EvaluationContext ctx)
-	{
-		if (ctx.Quotes.TryGetValue(leg.Symbol, out var q))
-		{
-			if (q.ImpliedVolatility is decimal iv && iv > 0m) return iv;
-			if (q.Bid is decimal bid && q.Ask is decimal ask && leg.Expiry.HasValue)
-			{
-				var mid = (bid + ask) / 2m;
-				if (mid > 0m)
-				{
-					var expiryTime = leg.Expiry.Value.Date + OptionMath.MarketClose;
-					var timeYears = MarketClock.Between(ParsingHelpers.UnderlyingRoot(leg.Symbol), ctx.Now, expiryTime);
-					if (!timeYears.IsExpired)
-					{
-						var solved = OptionMath.ImpliedVol(spot, leg.Strike, timeYears, OptionMath.RiskFreeRate, mid, leg.CallPut!);
-						if (solved > 0m && solved < 5m) return solved;
-					}
-				}
-			}
-		}
-		return 0.40m;
-	}
 }

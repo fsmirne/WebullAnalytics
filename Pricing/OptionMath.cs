@@ -452,38 +452,62 @@ internal static class OptionMath
 	/// off-hours residue, a dead or just-expired contract — reports an IV anchored to no tradeable price at all:
 	/// a no-bid/0.01-ask SPY 745P carried Schwab IV 145% and repriced a 1-DTE leg to a multiple of its real
 	/// value, and a no-bid/0.01-ask SPCX 110P carried IV 887%, which collapsed that strike's dollar gamma from
-	/// $13.4M to $1.0M and rearranged the whole GEX heatmap. Every consumer of a vendor IV must go through here.</summary>
+	/// $13.4M to $1.0M and rearranged the whole GEX heatmap. A crossed book (ask under bid) is a feed anomaly, not a market, and is
+	/// refused the same way. Every consumer of a vendor IV must go through here.</summary>
 	internal static decimal? TrustedVendorIv(OptionContractQuote quote)
-		=> quote.ImpliedVolatility is > 0m && quote.Bid is > 0m && quote.Ask is > 0m ? quote.ImpliedVolatility : null;
+		=> quote.ImpliedVolatility is > 0m && quote.Bid is > 0m && quote.Ask is { } ask && ask >= quote.Bid.Value ? quote.ImpliedVolatility : null;
 
-	/// <summary>Back-solves the IV that reproduces a leg's market mid `(bid + ask) / 2` at the given
-	/// <paramref name="spot"/> (pass the dividend-adjusted spot to keep calibration consistent with how
-	/// <see cref="LegContractValueWithBs"/> prices and avoid double-counting the dividend). Returns null —
-	/// rather than a fallback IV — when the leg has no two-sided quote, mid ≤ intrinsic, the option has
-	/// expired, or the solver fails to converge, so callers can cleanly fall back to broker IV / intrinsic.</summary>
-	internal static decimal? TryMarketImpliedIv(string symbol, OptionParsed parsed, decimal spot, DateTime asOf, IReadOnlyDictionary<string, OptionContractQuote> quotes)
+	/// <summary>The one back-solve of an option quote's IV from its NBBO mid: every caller that turns a quote into an IV goes
+	/// through here (or <see cref="QuoteIv"/>), live and backtest alike, so the checks below can't drift between copies. Null when:
+	/// <list type="bullet">
+	/// <item>the contract isn't a call/put or has expired at <paramref name="time"/>;</item>
+	/// <item>the book isn't two-sided and uncrossed (bid &gt; 0, ask ≥ bid) — a one-sided book has no mid, and a lone side or a stale
+	/// last print is not one;</item>
+	/// <item>the bid doesn't exceed intrinsic at <paramref name="spot"/>: the mid's time value is then smaller than the half-spread, so the
+	/// solved vol is quote noise (deep-ITM legs in a wide or off-hours book collapse to a near-zero IV that craters POP, expected move and
+	/// gamma downstream);</item>
+	/// <item>the solve lands on the solver's clamp (≤ 1.1% or ≥ 499%): <see cref="ImpliedVol"/> returns its bound when the mid sits
+	/// outside the model's range, which is a rejection, not a vol.</item>
+	/// </list>
+	/// <paramref name="spot"/> is the basis the IV will be paired with: the raw spot for quote-level IVs (the strike picker, rules and GEX
+	/// pair them with the raw spot), the dividend-adjusted spot where the caller prices dividend-aware (<see cref="TryMarketImpliedIv"/>).</summary>
+	internal static decimal? MidImpliedVol(OptionContractQuote quote, OptionParsed parsed, decimal spot, OptionTime time, double? riskFreeRate = null)
 	{
-		if (!quotes.TryGetValue(symbol, out var q)) return null;
-		if (!q.Bid.HasValue || !q.Ask.HasValue) return null;
-		if (q.Bid.Value < 0m || q.Ask.Value <= 0m) return null;
-		var mid = (q.Bid.Value + q.Ask.Value) / 2m;
-		if (mid <= 0m) return null;
-		// Require the *bid* itself to exceed intrinsic, not just the mid. A mid only marginally above
-		// intrinsic carries time value smaller than the bid/ask half-spread (bid < intrinsic ⇔
-		// extrinsic < half-spread), so the back-solved IV is dominated by quote noise rather than real
-		// vol — deep-ITM legs in a wide or stale (off-hours) book collapse to a near-zero IV that then
-		// craters POP / expected-move math downstream. Such legs keep the broker/vendor IV instead.
-		if (q.Bid.Value <= Intrinsic(spot, parsed.Strike, parsed.CallPut)) return null;
-		var t = MarketClock.Between(parsed.Root, asOf, parsed.ExpiryDate.Date + MarketClose);
-		if (t.IsExpired) return null;
+		if (parsed.CallPut is not ("C" or "P") || time.IsExpired || spot <= 0m) return null;
+		if (quote.Bid is not > 0m || quote.Ask is not { } ask || ask < quote.Bid.Value) return null;
+		var bid = quote.Bid.Value;
+		if (bid <= Intrinsic(spot, parsed.Strike, parsed.CallPut)) return null;
 		try
 		{
-			var iv = ImpliedVol(spot, parsed.Strike, t, RiskFreeRate, mid, parsed.CallPut);
-			if (iv > 0m && iv < 5m) return iv;
+			var iv = ImpliedVol(spot, parsed.Strike, time, riskFreeRate ?? RiskFreeRate, (bid + ask) / 2m, parsed.CallPut);
+			return iv > 0.011m && iv < 4.99m ? iv : null;
 		}
-		catch { }
-		return null;
+		catch (ArithmeticException) { return null; }
 	}
+
+	/// <summary>A quote's IV: the mid back-solve (<see cref="MidImpliedVol"/>), else the vendor's reported IV on the root's trading clock
+	/// when the book is two-sided (<see cref="TrustedVendorIv"/>; the deep-ITM case, where the mid can't be inverted but the vendor's model
+	/// can), else null. The vendor value is read from <see cref="OptionContractQuote.VendorImpliedVolatility"/> when a previous pass already
+	/// replaced ImpliedVolatility, so resolving twice gives the same answer. A historical quote has no vendor IV, which is the only way the
+	/// backtest's answer can differ from live's for the same book.</summary>
+	internal static decimal? QuoteIv(OptionContractQuote quote, OptionParsed parsed, decimal spot, OptionTime time, double? riskFreeRate = null)
+	{
+		if (MidImpliedVol(quote, parsed, spot, time, riskFreeRate) is { } solved) return solved;
+		var vendor = TrustedVendorIv(quote with { ImpliedVolatility = quote.VendorImpliedVolatility ?? quote.ImpliedVolatility });
+		return vendor is { } v && !time.IsExpired ? ClockSigma(v, time) : null;
+	}
+
+	/// <summary><paramref name="quote"/> with ImpliedVolatility set to <see cref="QuoteIv"/> (null when none) and the vendor's own value kept in
+	/// VendorImpliedVolatility. The single quote normalization live (<see cref="WebullAnalytics.AI.Sources.LiveQuoteSource"/>) and the
+	/// backtest (<see cref="WebullAnalytics.AI.Backtest.QuotesQuoteSource"/>) both apply to every option quote they hand out.</summary>
+	internal static OptionContractQuote WithQuoteIv(OptionContractQuote quote, OptionParsed parsed, decimal spot, OptionTime time, double? riskFreeRate = null)
+		=> quote with { ImpliedVolatility = QuoteIv(quote, parsed, spot, time, riskFreeRate), VendorImpliedVolatility = quote.VendorImpliedVolatility ?? quote.ImpliedVolatility };
+
+	/// <summary><see cref="MidImpliedVol"/> for <paramref name="symbol"/>'s quote with the time measured from <paramref name="asOf"/> to the
+	/// expiry close. Pass the dividend-adjusted spot when the IV feeds a dividend-aware price (<see cref="LegContractValueWithBs"/>), so the
+	/// dividend isn't counted twice. Null when the quote is missing or fails MidImpliedVol's checks; callers fall back to the quote's own IV.</summary>
+	internal static decimal? TryMarketImpliedIv(string symbol, OptionParsed parsed, decimal spot, DateTime asOf, IReadOnlyDictionary<string, OptionContractQuote> quotes)
+		=> quotes.TryGetValue(symbol, out var q) ? MidImpliedVol(q, parsed, spot, MarketClock.Between(parsed.Root, asOf, parsed.ExpiryDate.Date + MarketClose)) : null;
 
 	/// <summary>IV for a leg whose book is ask-only (ask &gt; 0, bid missing or zero), where <see cref="TryMarketImpliedIv"/> has no mid to
 	/// invert. The ask is still a tradeable price, so the leg is worth at most the ask: the IV is the quote's HV capped at the ask-implied IV

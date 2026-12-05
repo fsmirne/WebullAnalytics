@@ -881,8 +881,8 @@ internal static class CascadeScreener
 
 	/// <summary>
 	/// Loads and memoizes the prior trading day's (<c>priorDate &lt; date</c>) option chain from <c>data/oi/&lt;ticker&gt;/&lt;priorDate&gt;.jsonl</c>
-	/// with each contract's IV solved as of <c>priorDate</c>'s close and all <c>Bid</c>/<c>Ask</c>/<c>LastPrice</c>/<c>Volume</c> cleared
-	/// so <see cref="GexMatrix.Build"/> uses only causal prior-close IVs and never re-solves from a same-day 16:00 EOD mid.
+	/// with each contract's IV as of that snapshot (<see cref="AnalyzeGexCommand.OiSnapshot.IvOf"/>) and all <c>Bid</c>/<c>Ask</c>/<c>LastPrice</c>/<c>Volume</c>
+	/// cleared, so <see cref="GexMatrix.Build"/> (pinnedIvs) uses only causal prior IVs and never re-solves from a same-day 16:00 EOD mid.
 	/// </summary>
 	internal static (DateTime? PriorDate, Dictionary<string, OptionContractQuote> Quotes) GetCausalPriorDayChain(string ticker, DateTime date)
 	{
@@ -906,7 +906,6 @@ internal static class CascadeScreener
 			var snapshot = AnalyzeGexCommand.LoadOiSnapshot(path);
 			if (snapshot.Quotes.Count == 0 || snapshot.Spot is not > 0m) continue;
 			foundDate = d.Date;
-			var priorSpot = snapshot.Spot.Value;
 			foreach (var (sym, q) in snapshot.Quotes)
 			{
 				if (q.OpenInterest is not > 0) continue;
@@ -914,18 +913,7 @@ internal static class CascadeScreener
 				if (p == null || !ParsingHelpers.RootsMatchForAggregation(p.Root, rootKey, p.ExpiryDate)) continue;
 				if (p.ExpiryDate.Date < date.Date) continue;
 
-				var iv = q.ImpliedVolatility is > 0.011m and < 4.99m ? q.ImpliedVolatility.Value : 0m;
-				if (iv <= 0m && !string.IsNullOrEmpty(p.CallPut))
-				{
-					var mid = q.Bid is > 0m && q.Ask is > 0m ? (q.Bid.Value + q.Ask.Value) / 2m : q.LastPrice ?? 0m;
-					if (mid > 0m)
-					{
-						var tPrior = MarketClock.CloseToClose(p.Root, d.Date, p.ExpiryDate, minDays: 1);
-						var solved = OptionMath.ImpliedVol(priorSpot, p.Strike, tPrior, OptionMath.RiskFreeRate, mid, p.CallPut);
-						if (solved > 0.011m && solved < 4.99m) iv = solved;
-					}
-				}
-				if (iv <= 0m) continue;
+				if (snapshot.IvOf(q, p, d) is not { } iv) continue;
 
 				result[sym] = new OptionContractQuote(
 					ContractSymbol: sym,
@@ -936,8 +924,7 @@ internal static class CascadeScreener
 					PercentChange: null,
 					Volume: null,
 					OpenInterest: q.OpenInterest,
-					ImpliedVolatility: iv,
-					HistoricalVolatility: iv);
+					ImpliedVolatility: iv);
 			}
 			break;
 		}
@@ -989,8 +976,7 @@ internal static class CascadeScreener
 					PercentChange: null,
 					Volume: null,
 					OpenInterest: rawQ.OpenInterest,
-					ImpliedVolatility: pq.ImpliedVolatility,
-					HistoricalVolatility: pq.ImpliedVolatility);
+					ImpliedVolatility: pq.ImpliedVolatility);
 			}
 		}
 
@@ -1007,7 +993,7 @@ internal static class CascadeScreener
 					foreach (var (sym, tq) in timedQuotes)
 					{
 						// Keep pre-open OI and minute-NBBO bid/ask; strip snapshot EOD volume (BuildInputsAsync reads time-gated store ohlcv)
-						causal[sym] = tq with { Volume = null, ImpliedVolatility = null, HistoricalVolatility = null };
+						causal[sym] = tq with { Volume = null, ImpliedVolatility = null, VendorImpliedVolatility = null };
 						frontTimedCount++;
 					}
 				}
@@ -1031,8 +1017,7 @@ internal static class CascadeScreener
 							PercentChange: null,
 							Volume: null,
 							OpenInterest: rawQ.OpenInterest,
-							ImpliedVolatility: pq.ImpliedVolatility,
-							HistoricalVolatility: pq.ImpliedVolatility);
+							ImpliedVolatility: pq.ImpliedVolatility);
 						frontExanteCount++;
 					}
 				}
@@ -1059,7 +1044,9 @@ internal static class CascadeScreener
 		string ticker, decimal spot, DateTime asOfEt, Dictionary<string, OptionContractQuote> quotes, int dte, decimal strikeRangeFraction, int maxStrikes, int triggerScore,
 		IReadOnlyList<MinuteBar> rthBars, IntradayBarCache? intradayCache, HistoricalPriceCache priceCache, SmileIndexCache smileCache, string vendorName, bool includeCurrentBar, CancellationToken cancellation, CascadeReplayCache? cache = null, PhaseTimer? timer = null)
 	{
-		var gexMatrix = GexMatrix.Build(quotes, ticker, spot, asOfEt, expiryFilter: null, strikeRangeFraction, dte, maxStrikes, GreekKind.Gamma);
+		// pinnedIvs: a historical causal chain carries prior-day IVs on book-less quotes (GetCausalPriorDayChain) beside front-expiry books
+		// for Build to solve; a live chain's IVs are already OptionMath.QuoteIv's at the observation instant.
+		var gexMatrix = GexMatrix.Build(quotes, ticker, spot, asOfEt, expiryFilter: null, strikeRangeFraction, dte, maxStrikes, GreekKind.Gamma, pinnedIvs: true);
 		if (gexMatrix.Strikes.Count == 0 || gexMatrix.Expiries.Count == 0) return null;
 
 		var terrain = TerrainFrom(

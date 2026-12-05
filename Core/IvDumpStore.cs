@@ -29,7 +29,7 @@ internal static class IvDumpStore
 			sb.Append(nowEt.ToString("yyyy-MM-dd,HH:mm:ss", CultureInfo.InvariantCulture)).Append(',').Append(source).Append(',')
 				.Append(parsed.ExpiryDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)).Append(',')
 				.Append(parsed.Strike.ToString(CultureInfo.InvariantCulture)).Append(',').Append(parsed.CallPut).Append(',')
-				.Append(D(q.Bid)).Append(',').Append(D(q.Ask)).Append(',').Append(D(q.ImpliedVolatility)).Append(',')
+				.Append(D(q.Bid)).Append(',').Append(D(q.Ask)).Append(',').Append(D(q.VendorImpliedVolatility ?? q.ImpliedVolatility)).Append(',')
 				.Append(q.OpenInterest?.ToString(CultureInfo.InvariantCulture) ?? "").Append(',')
 				.Append(spot.ToString(CultureInfo.InvariantCulture)).Append(',')
 				.Append(q.Volume?.ToString(CultureInfo.InvariantCulture) ?? "").Append('\n');

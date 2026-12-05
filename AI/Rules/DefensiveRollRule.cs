@@ -138,28 +138,11 @@ internal sealed class DefensiveRollRule : IManagementRule
 			var weight = leg.Qty / qtyRef;
 			var remainingYears = MarketClock.Between(position.Ticker, shortExpiry, leg.Expiry.Value.Date + OptionMath.MarketClose);
 			var value = !remainingYears.IsExpired
-				? OptionMath.BlackScholes(underlyingPrice, leg.Strike, remainingYears, OptionMath.RiskFreeRate, ResolveIv(leg, underlyingPrice, ctx, shortExpiry), leg.CallPut)
+				? OptionMath.BlackScholes(underlyingPrice, leg.Strike, remainingYears, OptionMath.RiskFreeRate, CandidateScorer.ResolveIv(leg.Symbol, ctx.Quotes, 0.40m), leg.CallPut)
 				: OptionMath.Intrinsic(underlyingPrice, leg.Strike, leg.CallPut);
 			netValuePerShare += sign * weight * value;
 		}
 
 		return netValuePerShare - position.AdjustedNetDebit;
-	}
-
-	private static decimal ResolveIv(PositionLeg leg, decimal spot, EvaluationContext ctx, DateTime valuationTime)
-	{
-		if (ctx.Quotes.TryGetValue(leg.Symbol, out var q) && q.ImpliedVolatility is decimal iv && iv > 0m)
-			return iv;
-
-		if (ctx.Quotes.TryGetValue(leg.Symbol, out q) && q.Bid is decimal bid && q.Ask is decimal ask && leg.Expiry.HasValue)
-		{
-			var mid = (bid + ask) / 2m;
-			var expiryTime = leg.Expiry.Value.Date + OptionMath.MarketClose;
-			var timeYears = MarketClock.Between(ParsingHelpers.UnderlyingRoot(leg.Symbol), valuationTime, expiryTime);
-			if (!timeYears.IsExpired)
-				return OptionMath.ImpliedVol(spot, leg.Strike, timeYears, OptionMath.RiskFreeRate, mid, leg.CallPut!);
-		}
-
-		return 0.40m;
 	}
 }

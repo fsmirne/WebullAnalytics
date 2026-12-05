@@ -89,23 +89,8 @@ internal sealed class RuleEvaluator
 		if (diagLegs.Count == 0)
 			return proposal;
 
-		decimal IvResolver(string symbol)
-		{
-			if (ctx.Quotes.TryGetValue(symbol, out var q) && q.ImpliedVolatility is decimal iv && iv > 0m)
-				return iv;
-
-			var leg = diagLegs.FirstOrDefault(l => l.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase));
-			var mid = TryGetMid(ctx.Quotes, symbol);
-			if (leg != null && mid.HasValue)
-			{
-				var expiryTime = leg.Parsed.ExpiryDate.Date + OptionMath.MarketClose;
-				var time = MarketClock.Between(leg.Parsed.Root, ctx.Now, expiryTime);
-				if (!time.IsExpired)
-					return OptionMath.ImpliedVol(spot, leg.Parsed.Strike, time, OptionMath.RiskFreeRate, mid.Value, leg.Parsed.CallPut);
-			}
-
-			return 0.40m;
-		}
+		// Each leg's IV is its quote's (the source's OptionMath.QuoteIv), else a flat 40% for a leg with no usable book.
+		decimal IvResolver(string symbol) => CandidateScorer.ResolveIv(symbol, ctx.Quotes, 0.40m);
 
 		var technicalBias = ctx.TechnicalSignals.TryGetValue(position.Ticker, out var signal) ? signal.Score : 0m;
 		var historicalVolAnnual = ctx.HistoricalVolByTicker != null && ctx.HistoricalVolByTicker.TryGetValue(position.Ticker, out var hv) ? hv : (decimal?)null;

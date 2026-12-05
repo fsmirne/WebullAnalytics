@@ -8,8 +8,8 @@ namespace WebullAnalytics.AI.Backtest;
 /// <summary>Quotes-only <see cref="IQuoteSource"/>: prices legs from the REAL minute NBBO in
 /// <see cref="QuoteStoreCache"/> (ThetaData) instead of massive trade-bars + the synthetic spread model in
 /// <see cref="BacktestQuoteSource"/>. For each leg at the scan minute it returns the real bid/ask, sets
-/// LastPrice to the mid (for marking — the runner's fill model decides how far to cross), and back-solves
-/// IV on demand from the mid on the dividend-adjusted forward (same dividend-aware basis as the live path).
+/// LastPrice to the mid (for marking — the runner's fill model decides how far to cross), and sets IV with
+/// <see cref="OptionMath.WithQuoteIv"/> on the raw spot — the normalization live applies to its chain.
 /// A one-sided book (one side genuinely 0 — the far-OTM/expiry-day norm, not a data gap) is real and gets
 /// priced: <see cref="QuoteStoreCache.QuoteAt.Mid"/> resolves to the one live side rather than blending a
 /// real number with an absent one. Never priced from the store: a print with NO real side at all
@@ -41,7 +41,6 @@ internal sealed class QuotesQuoteSource : IBacktestQuoteSource
 
 	private double Rate => _riskFreeRate ?? OptionMath.RiskFreeRate;
 	private readonly IReadOnlyDictionary<string, decimal>? _spotOverrides;
-	private readonly IReadOnlyDictionary<string, IReadOnlyList<DividendEvent>>? _dividendsByRoot;
 	private readonly ChainSnapshotOiCache? _oiCache;
 	private readonly OpenerConfig? _openerConfig;
 	private readonly decimal? _defaultIv;
@@ -54,7 +53,6 @@ internal sealed class QuotesQuoteSource : IBacktestQuoteSource
 	/// null = the day's open.</param>
 	public QuotesQuoteSource(HistoricalBarCache bars, QuoteStoreCache store, BacktestQuoteSource parametric, double? riskFreeRate = null,
 		IReadOnlyDictionary<string, decimal>? spotOverrides = null,
-		IReadOnlyDictionary<string, IReadOnlyList<DividendEvent>>? dividendsByRoot = null,
 		ChainSnapshotOiCache? oiCache = null,
 		OpenerConfig? openerConfig = null,
 		decimal? defaultIv = null,
@@ -66,7 +64,6 @@ internal sealed class QuotesQuoteSource : IBacktestQuoteSource
 		_parametric = parametric;
 		_riskFreeRate = riskFreeRate;
 		_spotOverrides = spotOverrides;
-		_dividendsByRoot = dividendsByRoot;
 		_oiCache = oiCache;
 		_openerConfig = openerConfig;
 		_defaultIv = defaultIv;
@@ -92,14 +89,6 @@ internal sealed class QuotesQuoteSource : IBacktestQuoteSource
 		DateTime asOf, string ticker, decimal spot, IEnumerable<string> optionSymbols,
 		OptionTime zeroDteTime, CancellationToken cancellation)
 		=> _parametric.GetIntradayQuotesAsync(asOf, ticker, spot, optionSymbols, zeroDteTime, cancellation);
-
-	/// <summary>Spot reduced by PV of dividends going ex in (asOf, expiry close]; unchanged for cash-settled
-	/// index roots / no schedule. Shared basis for the IV back-solve, matching the live dividend-aware path.</summary>
-	private decimal AdjSpot(string root, decimal spot, DateTime asOf, DateTime expiry)
-	{
-		if (_dividendsByRoot == null || !_dividendsByRoot.TryGetValue(root, out var divs) || divs.Count == 0) return spot;
-		return OptionMath.DividendAdjustedSpot(spot, divs, asOf, expiry.Date + OptionMath.MarketClose, Rate);
-	}
 
 	public async Task<QuoteSnapshot> GetQuotesAsync(DateTime asOf, IReadOnlySet<string> optionSymbols,
 		IReadOnlySet<string> tickers, CancellationToken cancellation, QuoteOverrides overrides = default)
@@ -142,18 +131,9 @@ internal sealed class QuotesQuoteSource : IBacktestQuoteSource
 			if (!ParsingHelpers.TryResolveForRoot(underlyings, p.Root, out var spot)) return null;
 			var q = _store.NbboAt(sym, asOf);
 			if (q == null || q.Value.IsEmpty || q.Value.IsCrossed) return null;
-			var nbbo = q.Value;
-			var mid = nbbo.Mid;
-			var timeYears = ZeroDteAwareTime(p.Root, asOf, p.ExpiryDate, overrides);
-			decimal? iv = null;
-			if (p.CallPut != null && !timeYears.IsExpired && mid > 0m)
-			{
-				var solved = OptionMath.ImpliedVol(AdjSpot(p.Root, spot, asOf, p.ExpiryDate), p.Strike, timeYears, Rate, mid, p.CallPut);
-				if (solved > 0.011m && solved < 4.99m) iv = solved;   // reject vega-flat back-solver bounds
-			}
 			long? oi = null;
 			if (_oiCache != null && _oiCache.ForDay(p.Root, asOf.Date).TryGetValue(sym, out var snap)) oi = snap.Oi;
-			return new OptionContractQuote(sym, mid, nbbo.Bid, nbbo.Ask, null, null, Volume: null, OpenInterest: oi, ImpliedVolatility: iv);
+			return NbboQuote(sym, p, q.Value, oi, spot, QuoteTime(p.Root, asOf, p.ExpiryDate, overrides));
 		}
 
 		foreach (var (sym, p) in parsed)
@@ -167,7 +147,7 @@ internal sealed class QuotesQuoteSource : IBacktestQuoteSource
 		{
 			if (!ParsingHelpers.TryResolveForRoot(underlyings, grp.Key.Root, out var spot) || spot <= 0m) continue;
 			var oiDay = _oiCache?.ForDay(grp.Key.Root, asOf.Date);   // one memoized lookup per (root, day); already merges the SPX/SPXW sibling on monthlies
-			var timeYears = ZeroDteAwareTime(grp.Key.Root, asOf, grp.Key.Exp, overrides);
+			var timeYears = QuoteTime(grp.Key.Root, asOf, grp.Key.Exp, overrides);
 			var expandPct = _openerConfig != null
 				? _openerConfig.ComputeRequiredExpansionPct(spot, timeYears, _defaultIv ?? _openerConfig.Indicators.IvDefaultPct, _strikeStep ?? _openerConfig.Indicators.StrikeStep, Rate)
 				: FallbackChainExpandPct(timeYears, _defaultIv ?? 0.25m);
@@ -179,28 +159,11 @@ internal sealed class QuotesQuoteSource : IBacktestQuoteSource
 			{
 				if (options.ContainsKey(occ)) continue;
 				var q = _store.NbboAt(occ, asOf);
-				if (q == null || q.Value.IsEmpty || q.Value.IsCrossed) continue;
-				// Cheap surface: real bid/ask (binary search) + snapshot OI/IV. Deliberately NOT back-solving IV
-				// for the whole chain — that Newton solve per strike per minute was the slowdown. The scorer
-				// re-solves market-implied IV for the few legs it actually selects; snapshot IV here is enough
-				// for the enumerator's delta-band strike picking (mirrors the old OI-marker chain expansion).
-				long? oi = null; decimal? iv = null;
-				if (oiDay != null && oiDay.TryGetValue(occ, out var snap)) { oi = snap.Oi; if (snap.Iv > 0m) iv = snap.Iv; }
-				// When the snapshot carries no usable IV — always the case for 0DTE, whose same-day-expiry contracts
-				// have null IV in the EOD chain snapshot — back-solve it from the real NBBO mid just fetched. Without
-				// this the whole expanded near-money chain is IV-less on 0DTE, so ComputeGex skips every strike's
-				// gamma and GEX gravity / NetGexFraction (and the gammaRegime + gexBiasPull factors) go silently
-				// inert, even though they are live in production. Gated on iv==null so the non-0DTE fast path
-				// (snapshot IV present) keeps its no-Newton-per-strike behaviour.
-				if (iv == null && q.Value.Mid > 0m && ParsingHelpers.ParseOptionSymbol(occ) is OptionParsed pe && pe.CallPut != null)
-				{
-					if (!timeYears.IsExpired)
-					{
-						var solved = OptionMath.ImpliedVol(AdjSpot(pe.Root, spot, asOf, pe.ExpiryDate), pe.Strike, timeYears, Rate, q.Value.Mid, pe.CallPut);
-						if (solved > 0.011m && solved < 4.99m) iv = solved;   // reject vega-flat back-solver bounds
-					}
-				}
-				options[occ] = new OptionContractQuote(occ, q.Value.Mid, q.Value.Bid, q.Value.Ask, null, null, Volume: null, OpenInterest: oi, ImpliedVolatility: iv);
+				if (q == null || q.Value.IsEmpty || q.Value.IsCrossed || ParsingHelpers.ParseOptionSymbol(occ) is not OptionParsed pe) continue;
+				// Every expanded strike's IV is solved from this minute's book, as live solves its whole chain: the enumerator picks strikes
+				// by delta on these IVs, so a prior-session snapshot IV here would pick different strikes than live from the same book.
+				long? oi = oiDay != null && oiDay.TryGetValue(occ, out var snap) ? snap.Oi : null;
+				options[occ] = NbboQuote(occ, pe, q.Value, oi, spot, timeYears);
 			}
 
 			// The sibling root on a monthly expiry (legacy SPX) is never traded, so its ThetaData backfill
@@ -221,12 +184,18 @@ internal sealed class QuotesQuoteSource : IBacktestQuoteSource
 		return new QuoteSnapshot(options, underlyings);
 	}
 
-	/// <summary>A leg's time-to-expiry at the book instant <paramref name="asOf"/>: same-day legs take the per-call 0DTE
-	/// override (remaining session from the minute loop), else a full session; later expiries close-to-close whole days.</summary>
-	private static OptionTime ZeroDteAwareTime(string root, DateTime asOf, DateTime expiry, QuoteOverrides overrides) =>
+	/// <summary>A quote from one real NBBO print: LastPrice = the print's mid (the mark; a one-sided print's mid is its live side), and the IV
+	/// from <see cref="OptionMath.WithQuoteIv"/> on the raw spot, the same normalization live applies, so a one-sided print gets no IV.</summary>
+	private OptionContractQuote NbboQuote(string sym, OptionParsed p, QuoteStoreCache.QuoteAt nbbo, long? oi, decimal spot, OptionTime time)
+		=> OptionMath.WithQuoteIv(new OptionContractQuote(sym, nbbo.Mid, nbbo.Bid, nbbo.Ask, null, null, Volume: null, OpenInterest: oi, ImpliedVolatility: null), p, spot, time, Rate);
+
+	/// <summary>A leg's time-to-expiry measured from the book instant of label <paramref name="asOf"/> to the expiry close, as live measures it
+	/// from the instant its book was struck. Same-day legs take the per-call 0DTE window when the minute loop supplies one (it floors the
+	/// remaining session at one minute), else a full session for a daily-step call.</summary>
+	private static OptionTime QuoteTime(string root, DateTime asOf, DateTime expiry, QuoteOverrides overrides) =>
 		(expiry.Date - asOf.Date).Days <= 0
 			? overrides.ZeroDteWindow is { } w ? MarketClock.Between(root, w.From, w.To) : MarketClock.BeforeClose(root, asOf, BacktestQuoteSource.ZeroDteSessionHours)
-			: MarketClock.CloseToClose(root, asOf, expiry);
+			: MarketClock.Between(root, QuoteStoreCache.BookInstant(asOf), expiry.Date + OptionMath.MarketClose);
 
 	private static decimal FallbackChainExpandPct(OptionTime timeYears, decimal iv)
 	{

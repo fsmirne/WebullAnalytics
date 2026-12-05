@@ -50,12 +50,11 @@ public class GexVendorIvGuardTests
 	}
 
 	[Fact]
-	public void DeadOneSidedBook_FallsBackToHvWhenAvailable()
+	public void DeadOneSidedBook_IsDropped_EvenWithAnHv()
 	{
-		// With an HV to stand in for the unusable vendor IV the strike survives — priced off a real surface,
-		// and nowhere near the 887%-IV answer.
-		var gross = GrossAtStrike(Chain(bid: null, ask: 0.01m, iv: 8.87m, hv: 1.269m));
-		Assert.True(gross > 10_000_000m, $"HV fallback should reprice the strike sanely, got {gross:N0}");
+		// HV is the underlying's realized vol, flat across strikes — not this contract's IV. A book with no usable IV drops out
+		// (OptionMath.QuoteIv) rather than being priced on a surface the market never quoted.
+		Assert.Equal(0m, GrossAtStrike(Chain(bid: null, ask: 0.01m, iv: 8.87m, hv: 1.269m)));
 	}
 
 	[Fact]
