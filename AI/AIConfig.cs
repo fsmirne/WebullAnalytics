@@ -42,14 +42,16 @@ internal sealed class WatchConfig
 	/// <summary>How often the watch loop reads broker state and runs the management rules and the broker-stop sync. Null = <see cref="TickIntervalSeconds"/>.
 	/// Webull's read gate refills one call per 3 s per endpoint, so a value under <see cref="MinManagementIntervalSeconds"/> only queues behind it.</summary>
 	[JsonPropertyName("managementIntervalSeconds")] public int? ManagementIntervalSeconds { get; set; }
-	/// <summary>How often the opener runs (candidate scoring plus the open auto-execute), at the next management tick after it is due. Null = <see cref="TickIntervalSeconds"/>.</summary>
+	/// <summary>How often the opener runs (candidate scoring plus the open auto-execute), on the management tick at the minute boundary it is
+	/// due (<see cref="WatchClock"/>): whole minutes, since the backtest decides on minute boundaries. Null = <see cref="TickIntervalSeconds"/>.</summary>
 	[JsonPropertyName("openerIntervalSeconds")] public int? OpenerIntervalSeconds { get; set; }
+	[JsonIgnore] public int EffectiveOpenerIntervalSeconds => OpenerIntervalSeconds ?? TickIntervalSeconds;
 	public const int MinManagementIntervalSeconds = 3;
-	/// <summary>Scheduled first-tick time (ET, format "HH:mm" or "HH:mm:ss"). The watch loop sleeps until
-	/// this time before evaluating its first tick. Defaults to just after the open (09:30:30) — a global
-	/// setting, kept in the base config rather than per-ticker. Set null/empty to tick immediately when
-	/// market is open. CLI <c>--start</c> overrides.</summary>
-	[JsonPropertyName("startTime")] public string? StartTime { get; set; } = "09:30:30";
+	/// <summary>Scheduled first-tick time (ET, format "HH:mm" or "HH:mm:ss"). The watch loop sleeps until this time, then ticks on the
+	/// clock's slots from the first one at or after it (<see cref="WatchClock"/>). Defaults to 09:31, the first minute boundary with a closed
+	/// regular-hours bar and the backtest's first decision of the session; the opener never runs before it whatever this says. A global
+	/// setting, kept in the base config rather than per-ticker. Set null/empty to tick immediately when market is open. CLI <c>--start</c> overrides.</summary>
+	[JsonPropertyName("startTime")] public string? StartTime { get; set; } = "09:31:00";
 }
 
 /// <summary>Pipeline-wide inputs / measurement knobs. Read by both the opener (for macro bias and
@@ -538,8 +540,12 @@ internal static class AIConfigLoader
 	internal static string? Validate(AIConfig c)
 	{
 		if (c.Watch.TickIntervalSeconds < 1 || c.Watch.TickIntervalSeconds > 3600) return $"watch.tickIntervalSeconds: must be in [1, 3600], got {c.Watch.TickIntervalSeconds}";
+		if (!WatchClock.LandsOnMinutes(c.Watch.TickIntervalSeconds)) return $"watch.tickIntervalSeconds: ticks fall on clock slots that must include every minute boundary, so it must divide 60 or be whole minutes, got {c.Watch.TickIntervalSeconds}";
 		if (c.Watch.ManagementIntervalSeconds is { } mgmtInterval && (mgmtInterval < WatchConfig.MinManagementIntervalSeconds || mgmtInterval > 3600)) return $"watch.managementIntervalSeconds: must be in [{WatchConfig.MinManagementIntervalSeconds}, 3600], got {mgmtInterval}";
+		if (c.Watch.ManagementIntervalSeconds is { } mgmtSlots && !WatchClock.LandsOnMinutes(mgmtSlots)) return $"watch.managementIntervalSeconds: ticks fall on clock slots that must include every minute boundary, so it must divide 60 or be whole minutes, got {mgmtSlots}";
 		if (c.Watch.OpenerIntervalSeconds is { } openerInterval && (openerInterval < 1 || openerInterval > 3600)) return $"watch.openerIntervalSeconds: must be in [1, 3600], got {openerInterval}";
+		if (c.Watch.EffectiveOpenerIntervalSeconds % 60 != 0)
+			return $"watch.openerIntervalSeconds: the opener decides on minute boundaries, as the backtest does, so its interval must be whole minutes (60, 120, …), got {c.Watch.EffectiveOpenerIntervalSeconds}{(c.Watch.OpenerIntervalSeconds == null ? " (from tickIntervalSeconds)" : "")}";
 		if (!string.IsNullOrWhiteSpace(c.Watch.StartTime) && !TimeOnly.TryParse(c.Watch.StartTime, CultureInfo.InvariantCulture, out _))
 			return $"watch.startTime: must be HH:mm or HH:mm:ss (ET), got '{c.Watch.StartTime}'";
 		if (c.AutoExecute.Reprice.StepSeconds < 10) return $"autoExecute.reprice.stepSeconds: must be ≥ 10, got {c.AutoExecute.Reprice.StepSeconds}";
@@ -671,7 +677,7 @@ internal static class AIConfigLoader
 			return $"opener.latestEntryTimeEt ('{op.LatestEntryTimeEt}') must be later than earliestEntryTimeEt ('{op.EarliestEntryTimeEt}') — otherwise the window is empty and nothing ever opens";
 
 		var casc = op.Cascade;
-		if (casc.ReadSeconds < 1) return $"opener.cascade.readSeconds: must be ≥ 1, got {casc.ReadSeconds}";
+		if (casc.ReadSeconds < 60 || casc.ReadSeconds % 60 != 0) return $"opener.cascade.readSeconds: a cascade read decides on minute boundaries, as the backtest does, so it must be whole minutes (60, 120, …), got {casc.ReadSeconds}";
 		if (casc.RetrySeconds < 0) return $"opener.cascade.retrySeconds: must be ≥ 0, got {casc.RetrySeconds}";
 		if (casc.Neutral.Enabled && !ParsingHelpers.TryParseClockTime(casc.Neutral.AfterTimeEt, out _))
 			return $"opener.cascade.neutral.afterTimeEt: must be HH:mm, got '{casc.Neutral.AfterTimeEt}'";

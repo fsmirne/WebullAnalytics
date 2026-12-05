@@ -123,7 +123,7 @@ internal sealed class AnalyzeCascadeCommand : AsyncCommand<AnalyzeCascadeSetting
 		AnsiConsole.MarkupLine($"[dim]Historical chain from {Markup.Escape(oiPath)} ({quotes.Count} contracts; offline — no live fetch).[/]");
 
 		// RTH 1-minute bars that closed by the instant: the last one's close is the price AT it.
-		var rthBars = await CascadeScreener.LoadSessionRthBarsAsync(ticker, asOfEt, intradayCache: null, includeCurrentBar: false, cancellation);
+		var rthBars = await CascadeScreener.LoadSessionRthBarsAsync(ticker, asOfEt, intradayCache: null, cancellation);
 		var spot = AnalyzeGexCommand.ResolveSpotOverride(settings.Spot, ticker) ?? (rthBars.Count > 0 ? rthBars[^1].Close : snapSpot);
 		if (spot is not > 0m)
 		{
@@ -141,7 +141,7 @@ internal sealed class AnalyzeCascadeCommand : AsyncCommand<AnalyzeCascadeSetting
 			AnsiConsole.MarkupLine($"[yellow]The vendor returned no open interest for any unexpired {Markup.Escape(ticker)} contract (overnight OI blackout — OI is zeroed until the next morning's OCC update), and the terrain is built from OI. Re-run during market hours, or use --date with a captured data/oi snapshot.[/]");
 			return 1;
 		}
-		var read = await CascadeScreener.ReadChainAsync(ticker, spot.Value, asOfEt, quotes, settings.Dte, settings.StrikeRangePct / 100m, settings.MaxStrikes, settings.TriggerScore, rthBars, null, new HistoricalPriceCache(), new SmileIndexCache(offline: true), settings.VendorName, includeCurrentBar: false, cancellation);
+		var read = await CascadeScreener.ReadChainAsync(ticker, spot.Value, asOfEt, quotes, settings.Dte, settings.StrikeRangePct / 100m, settings.MaxStrikes, settings.TriggerScore, rthBars, null, new HistoricalPriceCache(), new SmileIndexCache(offline: true), settings.VendorName, cancellation);
 		if (read == null)
 		{
 			AnsiConsole.MarkupLine($"[yellow]No strikes match within ±{settings.StrikeRangePct}% of spot ${spot:F2} for the selected expirations.[/]");

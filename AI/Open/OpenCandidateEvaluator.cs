@@ -440,11 +440,11 @@ internal sealed class OpenCandidateEvaluator
 			// moveSign, and intraday tape — via the shared static pipeline that wa analyze risk also calls.
 			// This is the single source of truth; having one code path guarantees identical bias values
 			// across the scanner and every inspector command.
-			// Backtest: the tape is read at the book instant (bar M complete at M+1:00, when the store's row-M book
-			// the minute prices from was struck), excluding any bar still forming then. Live: now, partial bar included.
-			var regimeComputation = _backtestMode
-				? await ComputeRegimeComponentsAsync(tickerGroup.Key, cfg, macroBias, QuoteStoreCache.BookInstant(ctx.Now), _priceCache, GetOrCreateIntradayCache(), includeCurrentBar: false, cancellation)
-				: await ComputeRegimeComponentsAsync(tickerGroup.Key, cfg, macroBias, ctx.Now, _priceCache, GetOrCreateIntradayCache(), includeCurrentBar: true, cancellation);
+			// The tape is read at a minute boundary, excluding any bar still forming then, live and in the backtest alike. Backtest: the book
+			// instant (bar M complete at M+1:00, when the store's row-M book the minute prices from was struck). Live: the boundary the watch
+			// ticked on (WatchClock), so a live decision reads the bars the backtest's decision at the same instant reads.
+			var tapeAsOf = _backtestMode ? QuoteStoreCache.BookInstant(ctx.Now) : WatchClock.MinuteOf(ctx.Now);
+			var regimeComputation = await ComputeRegimeComponentsAsync(tickerGroup.Key, cfg, macroBias, tapeAsOf, _priceCache, GetOrCreateIntradayCache(), includeCurrentBar: false, cancellation);
 			var regimeComponents = regimeComputation.Components;
 			decimal BiasForDte(int dteCalendar) => RegimeAnalyzer.BlendBias(regimeComponents, cfg, dteCalendar);
 			lastRegimeComponents[tickerGroup.Key] = regimeComponents;

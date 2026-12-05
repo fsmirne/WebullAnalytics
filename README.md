@@ -940,7 +940,7 @@ A setup trades **once a day, at the first read that yields a trade** inside the 
 
 **`rules`** — management rule triggers and thresholds. Each rule's config holds only the gates specific to that rule (stop-loss multipliers, take-profit percentages, roll-specific thresholds). A section for a rule that no longer exists (such as `opportunisticRoll`, removed with `OpportunisticRollRule`) is ignored.
 
-**`watch`** — long-running `wa ai watch` loop knobs. `tickIntervalSeconds` sets the poll cadence (also the off-hours sleep when waiting for the bell). `startTime` (optional, format `HH:mm` or `HH:mm:ss` ET) schedules the first tick — useful when you want orders placed a few seconds after 09:30 rather than at the exact bell; CLI `--start` overrides.
+**`watch`** — long-running `wa ai watch` loop knobs. `tickIntervalSeconds` sets the poll cadence (also the off-hours sleep when waiting for the bell); `managementIntervalSeconds` and `openerIntervalSeconds` default to it. Ticks fall on the wall clock's slots (multiples of the interval from midnight), so the tick and management intervals must divide 60 or be whole minutes. The opener runs on minute boundaries only, as the backtest decides, so `openerIntervalSeconds` (and `opener.cascade.readSeconds`) must be whole minutes; a live decision reads the minute bars that closed by that boundary, never the forming one. `startTime` (optional, format `HH:mm` or `HH:mm:ss` ET, default `09:31:00`) delays the first tick: the loop starts on the first slot from then. The opener never runs before 09:31 ET, the first minute boundary with a closed regular-hours bar and the backtest's first decision of the session. CLI `--start` overrides.
 
 **Outages, sleep and the circuit breaker.** The watch exits after 5 consecutive failed management ticks (or opener runs) — but an outage is not a failure that counts: a dropped network, an API timing out or refusing connections, or a 5xx / 429 from any API is waited out, announced once (`… failing: network or API unavailable`), reminded every 5 minutes and announced again when it recovers. Positions are not managed during it; broker-side stops stay in place. Auth rejections, other 4xx and code faults still count toward the breaker. An opener run whose frame is more than 2 minutes old when it would submit (the machine slept through the run, or a call hung) submits nothing; the next run re-scores. While it runs, the watch blocks idle sleep (systemd-logind inhibitor on Linux, `SetThreadExecutionState` on Windows, `caffeinate` on macOS), from launch so a wait for `startTime` cannot sleep through the open. Closing the lid still suspends — for a closed-lid session, start the watch under `systemd-inhibit --what=handle-lid-switch …` yourself.
 
@@ -1042,7 +1042,7 @@ ai scan only:
   --submit-override        Like --submit but ignores the per-day opening cap for this ONE run (scan-only escape hatch).
 
 ai watch only:
-  --tick <seconds>         Override watch.tickIntervalSeconds
+  --tick <seconds>         Override the management tick interval (divides 60 or whole minutes); the opener keeps its minute cadence
   --start <HH:mm[:ss]>     Wait until this ET time before first tick. Overrides watch.startTime.
   --duration <duration>    Stop after a duration such as 6h, 90m, or 30s
   --ignore-market-hours    Run regardless of market-hours checks

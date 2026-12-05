@@ -16,7 +16,9 @@ internal sealed record CascadeLiveRead(CascadeReading Reading, int ExpiryCount, 
 
 /// <summary>
 /// The live read behind `wa analyze cascade` and the cascade opener of `wa ai watch`: fetch the chain from the quote vendor, load the
-/// session's minute bars, and score the regime at this instant. Every read appends its chain to data/iv (the volume-pace factor's
+/// session's minute bars, and score the regime as of the minute boundary at or before the read (<see cref="WatchClock.MinuteOf"/>): the bars
+/// that closed by it and none of the minute forming after it, as the backtest's reading at that boundary sees them. The chain and spot are the
+/// vendor's at the read, which the watch takes right at the boundary. Every read appends its chain to data/iv (the volume-pace factor's
 /// input) and its reading to data/cascade (<see cref="CascadeLog"/>).
 /// </summary>
 internal static class CascadeLiveReader
@@ -47,8 +49,8 @@ internal static class CascadeLiveReader
 
 		// Minute bars have one source (Webull's chart endpoint) whatever the quote vendor: the vendor only picks between the Webull and Schwab option-chain clients.
 		var intradayCache = apiConfig != null ? new IntradayBarCache(WebullIntradayBars.CreateFetcher(apiConfig)) : null;
-		// A live read includes the forming minute.
-		var rthBars = await CascadeScreener.LoadSessionRthBarsAsync(ticker, nowEt, intradayCache, includeCurrentBar: true, cancellation);
+		var asOfEt = AI.WatchClock.MinuteOf(nowEt);
+		var rthBars = await CascadeScreener.LoadSessionRthBarsAsync(ticker, asOfEt, intradayCache, cancellation);
 		timer.Lap("session bars");
 
 		// Always append a data/iv capture — the volume-pace factor is the difference of consecutive captures.
@@ -67,11 +69,11 @@ internal static class CascadeLiveReader
 		if (AnalyzeGexCommand.IsOiBlackout(quotes, ticker, nowEt.Date))
 			return (null, $"[yellow]The vendor returned no open interest for any unexpired {Markup.Escape(ticker)} contract (overnight OI blackout — OI is zeroed until the next morning's OCC update), and the terrain is built from OI. Re-run during market hours, or use --date with a captured data/oi snapshot.[/]");
 
-		var read = await CascadeScreener.ReadChainAsync(ticker, spot.Value, nowEt, quotes, request.Dte, band, request.MaxStrikes, request.TriggerScore, rthBars, intradayCache, new HistoricalPriceCache(), new SmileIndexCache(offline: false), request.VendorName, includeCurrentBar: true, cancellation, timer: timer);
+		var read = await CascadeScreener.ReadChainAsync(ticker, spot.Value, asOfEt, quotes, request.Dte, band, request.MaxStrikes, request.TriggerScore, rthBars, intradayCache, new HistoricalPriceCache(), new SmileIndexCache(offline: false), request.VendorName, cancellation, timer: timer);
 		if (read == null) return (null, $"[yellow]No strikes match within ±{request.StrikeRangePct}% of spot ${spot:F2} for the selected expirations.[/]");
 
 		var (reading, expiryCount) = read.Value;
-		CascadeLog.Append(ticker, request.VendorName, nowEt, nowEt, request.SpotOverride.HasValue, reading);
+		CascadeLog.Append(ticker, request.VendorName, nowEt, asOfEt, request.SpotOverride.HasValue, reading);
 		timer.Lap("reading log");
 		return (new CascadeLiveRead(reading, expiryCount, spot.Value, quotes, timer), null);
 	}

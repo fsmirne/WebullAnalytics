@@ -83,6 +83,66 @@ public class IntradayBarCacheTests
 		}
 	}
 
+	// A read at 10:10:02 of the bars that closed by 10:10 must not get the 10:09 bar a fetch took at 10:09:35, 35 s into its minute: the
+	// freshness window alone would serve it. The cache refetches until the source has started 10:10, which makes 10:09 final.
+	[Fact]
+	public async Task ClosedMinuteRequest_RefetchesUntilTheNextBarHasStarted()
+	{
+		var dir = Path.Combine(Path.GetTempPath(), $"IntradayCacheTests_{Guid.NewGuid():N}");
+		try
+		{
+			var now = NyTime(10, 9).AddSeconds(35);
+			var fetches = new Queue<MinuteBar[]>(new[]
+			{
+				new[] { Bar(NyTime(10, 8)), Bar(NyTime(10, 9), close: 101m) },                               // 10:09:35, forming
+				new[] { Bar(NyTime(10, 8)), Bar(NyTime(10, 9), close: 102m) },                               // 10:10:02, not rolled over yet
+				new[] { Bar(NyTime(10, 9), close: 103m), Bar(NyTime(10, 10), close: 104m) },                // rolled over: 10:09 final
+			});
+			var calls = 0;
+			var delays = 0;
+			var fetcher = new IntradayBarFetcher((_, _, _, _, _) => { calls++; return Task.FromResult<IReadOnlyList<MinuteBar>>(fetches.Dequeue()); });
+			var cache = new IntradayBarCache(fetcher, dir, utcNow: () => now, delay: (_, _) => { delays++; return Task.CompletedTask; });
+
+			await cache.GetBarsAsync("SPX", NyTime(9, 30), now, BarInterval.M1, false, CancellationToken.None);   // the forming minute: served as fetched
+			Assert.Equal(1, calls);
+
+			now = NyTime(10, 10).AddSeconds(2);
+			var bars = await cache.GetBarsAsync("SPX", NyTime(9, 30), NyTime(10, 10).AddTicks(-1), BarInterval.M1, false, CancellationToken.None);
+			Assert.Equal(3, calls);
+			Assert.Equal(1, delays);
+			Assert.Equal(103m, bars[^1].Close);
+			Assert.Equal(NyTime(10, 9).ToUniversalTime(), bars[^1].Timestamp);
+
+			await cache.GetBarsAsync("SPX", NyTime(9, 30), NyTime(10, 10).AddTicks(-1), BarInterval.M1, false, CancellationToken.None);   // final now: no refetch
+			Assert.Equal(3, calls);
+		}
+		finally
+		{
+			if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+		}
+	}
+
+	[Fact]
+	public async Task ClosedMinuteRequest_GivesUpAfterTheRetriesWhenTheSourceNeverRollsOver()
+	{
+		var dir = Path.Combine(Path.GetTempPath(), $"IntradayCacheTests_{Guid.NewGuid():N}");
+		try
+		{
+			var now = NyTime(10, 10).AddSeconds(2);
+			var calls = 0;
+			var fetcher = new IntradayBarFetcher((_, _, _, _, _) => { calls++; return Task.FromResult<IReadOnlyList<MinuteBar>>(new[] { Bar(NyTime(10, 9)) }); });
+			var cache = new IntradayBarCache(fetcher, dir, utcNow: () => now, delay: (_, _) => Task.CompletedTask);
+
+			var bars = await cache.GetBarsAsync("SPX", NyTime(9, 30), NyTime(10, 10).AddTicks(-1), BarInterval.M1, false, CancellationToken.None);
+			Assert.Equal(4, calls);
+			Assert.Single(bars);
+		}
+		finally
+		{
+			if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+		}
+	}
+
 	[Fact]
 	public async Task PastDayWithExistingFile_NeverRefetched()
 	{

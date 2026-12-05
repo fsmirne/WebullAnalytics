@@ -62,7 +62,11 @@ internal sealed class CascadeOpener
 	public DateTime? LastReadAt => _lastReadAt;
 
 	/// <summary>Seconds until the next read is due at <paramref name="now"/>; null before the first read, zero when one is due.</summary>
-	public double? SecondsUntilNextRead(DateTime now) => _lastReadAt is DateTime last ? Math.Max(0d, _config.Opener.Cascade.ReadSeconds - (now - last).TotalSeconds) : null;
+	public double? SecondsUntilNextRead(DateTime now) => _lastReadAt is DateTime last ? Math.Max(0d, (NextReadAt(last) - now).TotalSeconds) : null;
+
+	/// <summary>The read slot after the one <paramref name="last"/> fell in: reads fall on <see cref="OpenerCascadeConfig.ReadSeconds"/> slots of the
+	/// clock (<see cref="WatchClock"/>), so a read due on a minute boundary is not skipped because the previous one ran a few milliseconds late.</summary>
+	private DateTime NextReadAt(DateTime last) => WatchClock.NextSlot(last, TimeSpan.FromSeconds(_config.Opener.Cascade.ReadSeconds));
 
 	/// <summary>The vendor-reported spot of the most recent reading; null before the first one.</summary>
 	public decimal? LastSpot { get; private set; }
@@ -80,7 +84,7 @@ internal sealed class CascadeOpener
 	{
 		var cfg = _config.Opener.Cascade;
 		if (!cfg.Enabled) return Array.Empty<OpenProposal>();
-		if (_lastReadAt is DateTime last && (ctx.Now - last).TotalSeconds < cfg.ReadSeconds) return Array.Empty<OpenProposal>();
+		if (_lastReadAt is DateTime last && ctx.Now < NextReadAt(last)) return Array.Empty<OpenProposal>();
 		_lastReadAt = ctx.Now;
 
 		var nowEt = _toEt(ctx.Now);

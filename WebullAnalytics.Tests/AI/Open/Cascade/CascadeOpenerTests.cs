@@ -423,6 +423,20 @@ public class CascadeOpenerTests
 	}
 
 	[Fact]
+	public async Task AReadThatRanLateKeepsTheMinuteGrid()
+	{
+		// A tick a fraction of a second past its boundary must not push the next read past the next boundary.
+		using var h = new Harness { Next = Read(CascadeRegime.Neutral) };
+		var opener = h.Opener();
+		var t0 = Ctx(0);
+		await opener.EvaluateAsync(t0 with { Now = t0.Now.AddMilliseconds(400) }, TestContext.Current.CancellationToken);
+		await opener.EvaluateAsync(t0 with { Now = t0.Now.AddSeconds(59.9) }, TestContext.Current.CancellationToken);
+		Assert.Equal(1, h.Reads);
+		await opener.EvaluateAsync(t0 with { Now = t0.Now.AddSeconds(60) }, TestContext.Current.CancellationToken);
+		Assert.Equal(2, h.Reads);
+	}
+
+	[Fact]
 	public async Task SaysWhenTheNextReadIsDue()
 	{
 		using var h = new Harness { Next = Read(CascadeRegime.Neutral) };

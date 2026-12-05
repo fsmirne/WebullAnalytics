@@ -3,7 +3,7 @@
 		"tickIntervalSeconds": 60,
 		"managementIntervalSeconds": 60,
 		"openerIntervalSeconds": 60,
-		"startTime": "09:30:00"
+		"startTime": "09:31:00"
 	},
 	"cashReserve": {
 		"mode": "percent",

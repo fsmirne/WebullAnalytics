@@ -1038,11 +1038,12 @@ internal static class CascadeScreener
 
 	/// <summary>The panel's pipeline from a resolved chain onward: builds the ≤<paramref name="dte"/> gamma matrix, the terrain, the
 	/// inputs and the reading. One owner, so the study's readings are the panel's readings. Null when no strike falls inside the
-	/// window; otherwise the reading and the number of expiries the matrix spans. <paramref name="includeCurrentBar"/> is true only for a live
-	/// read (the forming minute is real data now); a replay at an instant sees only the bars that closed by it.</summary>
+	/// window; otherwise the reading and the number of expiries the matrix spans. Live or replayed, a reading at an instant sees only the bars that
+	/// closed by it, never the minute forming after it: a live read is taken at a minute boundary (<see cref="CascadeLiveReader"/>), so it reads
+	/// the bars the backtest's reading at that boundary reads.</summary>
 	internal static async Task<(CascadeReading Reading, int ExpiryCount)?> ReadChainAsync(
 		string ticker, decimal spot, DateTime asOfEt, Dictionary<string, OptionContractQuote> quotes, int dte, decimal strikeRangeFraction, int maxStrikes, int triggerScore,
-		IReadOnlyList<MinuteBar> rthBars, IntradayBarCache? intradayCache, HistoricalPriceCache priceCache, SmileIndexCache smileCache, string vendorName, bool includeCurrentBar, CancellationToken cancellation, CascadeReplayCache? cache = null, PhaseTimer? timer = null)
+		IReadOnlyList<MinuteBar> rthBars, IntradayBarCache? intradayCache, HistoricalPriceCache priceCache, SmileIndexCache smileCache, string vendorName, CancellationToken cancellation, CascadeReplayCache? cache = null, PhaseTimer? timer = null)
 	{
 		// pinnedIvs: a historical causal chain carries prior-day IVs on book-less quotes (GetCausalPriorDayChain) beside front-expiry books
 		// for Build to solve; a live chain's IVs are already OptionMath.QuoteIv's at the observation instant.
@@ -1057,7 +1058,7 @@ internal static class CascadeScreener
 			sessionHigh: rthBars.Count > 0 ? rthBars.Max(b => b.High) : null,
 			sessionLow: rthBars.Count > 0 ? rthBars.Min(b => b.Low) : null);
 		timer?.Lap("gamma terrain");
-		var inputs = await BuildInputsAsync(ticker, spot, asOfEt, gexMatrix, priceCache, intradayCache, smileCache, preloadedSessionRthBars: rthBars, vendorName: vendorName, strikeRangeFraction: strikeRangeFraction, includeCurrentBar: includeCurrentBar, cancellation: cancellation, cache: cache, timer: timer);
+		var inputs = await BuildInputsAsync(ticker, spot, asOfEt, gexMatrix, priceCache, intradayCache, smileCache, preloadedSessionRthBars: rthBars, vendorName: vendorName, strikeRangeFraction: strikeRangeFraction, cancellation: cancellation, cache: cache, timer: timer);
 		var reading = Evaluate(terrain, inputs, triggerScore);
 		timer?.Lap("evaluate");
 		return (reading, gexMatrix.Expiries.Count);
@@ -1082,7 +1083,6 @@ internal static class CascadeScreener
 		decimal? preloadedPrevClose = null,
 		string? vendorName = null,
 		decimal strikeRangeFraction = 0.20m,
-		bool includeCurrentBar = true,
 		CancellationToken cancellation = default,
 		CascadeReplayCache? cache = null,
 		PhaseTimer? timer = null)
@@ -1221,7 +1221,7 @@ internal static class CascadeScreener
 		// 4. Underlying RTH session tape up to asOfEt
 		var rthBars = preloadedSessionRthBars;
 		if (rthBars == null || rthBars.Count == 0)
-			rthBars = await LoadSessionRthBarsAsync(ticker, asOfEt, intradayCache, includeCurrentBar, cancellation);
+			rthBars = await LoadSessionRthBarsAsync(ticker, asOfEt, intradayCache, cancellation);
 		var tape = rthBars.Count > 0
 			? SessionTape.Build(rthBars, prevClose, minGapPct: 0.15m, rangeWindowMinutes: 25, boundaryTouchTolerancePct: 0.08m)
 			: null;
@@ -1231,7 +1231,7 @@ internal static class CascadeScreener
 		timer?.Lap("session tape");
 		// 5. Intraday VIX open & current up to asOfEt
 		decimal? vixOpen = null, vixNow = null;
-		var vixBars = await LoadSessionRthBarsAsync("VIX", asOfEt, intradayCache, includeCurrentBar, cancellation);
+		var vixBars = await LoadSessionRthBarsAsync("VIX", asOfEt, intradayCache, cancellation);
 		if (vixBars.Count > 0)
 		{
 			vixOpen = vixBars[0].Open > 0m ? vixBars[0].Open : vixBars[0].Close;
@@ -1268,12 +1268,12 @@ internal static class CascadeScreener
 			SmileZScore20d: smileZScore20d);
 	}
 
-	/// <summary>Loads RTH (09:30–16:00 ET) 1-minute bars for <paramref name="ticker"/> on <paramref name="asOfEt"/>'s date up to <paramref name="asOfEt"/>.</summary>
+	/// <summary>Loads RTH (09:30–16:00 ET) 1-minute bars for <paramref name="ticker"/> on <paramref name="asOfEt"/>'s date that closed by <paramref name="asOfEt"/>
+	/// (start-of-bar stamps before it): never the minute forming at it.</summary>
 	internal static async Task<IReadOnlyList<MinuteBar>> LoadSessionRthBarsAsync(
 		string ticker,
 		DateTime asOfEt,
 		IntradayBarCache? intradayCache,
-		bool includeCurrentBar,
 		CancellationToken cancellation)
 	{
 		var date = asOfEt.Date;
@@ -1287,11 +1287,11 @@ internal static class CascadeScreener
 				var openEt = new DateTime(date.Year, date.Month, date.Day, 9, 30, 0, DateTimeKind.Unspecified);
 				var endEt = new DateTime(date.Year, date.Month, date.Day, Math.Min(16, asOfEt.Hour), asOfEt.Hour >= 16 ? 0 : asOfEt.Minute, asOfEt.Hour >= 16 ? 0 : asOfEt.Second, DateTimeKind.Unspecified);
 				var fromUtc = MarketTime.EtToInstant(openEt);
-				var toUtc = includeCurrentBar ? MarketTime.EtToInstant(endEt) : MarketTime.EtToInstant(endEt).AddTicks(-1);
+				var toUtc = MarketTime.EtToInstant(endEt).AddTicks(-1);
 				if (fromUtc <= toUtc)
 				{
 					var bars = await intradayCache.GetBarsAsync(ticker, fromUtc, toUtc, BarInterval.M1, includeExtended: false, cancellation);
-					var rth = FilterRthBars(bars, tod, includeCurrentBar);
+					var rth = FilterRthBars(bars, tod);
 					if (rth.Count > 0) return rth;
 				}
 			}
@@ -1301,14 +1301,14 @@ internal static class CascadeScreener
 			}
 		}
 
-		var disk = LoadRthBarsFromDisk(ticker, date, tod, includeCurrentBar);
+		var disk = LoadRthBarsFromDisk(ticker, date, tod);
 		if (disk.Count == 0 && string.Equals(ticker, "SPXW", StringComparison.OrdinalIgnoreCase))
-			disk = LoadRthBarsFromDisk("SPX", date, tod, includeCurrentBar);
+			disk = LoadRthBarsFromDisk("SPX", date, tod);
 		return disk;
 	}
 
 	/// <summary>Reads <c>data/intraday/&lt;TICKER&gt;/&lt;date&gt;.csv</c> directly when no <see cref="IntradayBarCache"/> is wired.</summary>
-	internal static IReadOnlyList<MinuteBar> LoadRthBarsFromDisk(string ticker, DateTime date, TimeSpan maxTimeEt, bool includeCurrentBar = true)
+	internal static IReadOnlyList<MinuteBar> LoadRthBarsFromDisk(string ticker, DateTime date, TimeSpan maxTimeEt)
 	{
 		var path = Program.ResolvePath($"data/intraday/{ticker.ToUpperInvariant()}/{date:yyyy-MM-dd}.csv");
 		if (!File.Exists(path)) return Array.Empty<MinuteBar>();
@@ -1326,10 +1326,11 @@ internal static class CascadeScreener
 			long.TryParse(parts[5], NumberStyles.Integer, CultureInfo.InvariantCulture, out var vol);
 			raw.Add(new MinuteBar(ts, open, high, low, close, vol));
 		}
-		return FilterRthBars(raw, maxTimeEt, includeCurrentBar);
+		return FilterRthBars(raw, maxTimeEt);
 	}
 
-	private static IReadOnlyList<MinuteBar> FilterRthBars(IReadOnlyList<MinuteBar> bars, TimeSpan maxTimeEt, bool includeCurrentBar)
+	/// <summary>The RTH bars that closed by <paramref name="maxTimeEt"/>: start-of-bar stamps before it.</summary>
+	private static IReadOnlyList<MinuteBar> FilterRthBars(IReadOnlyList<MinuteBar> bars, TimeSpan maxTimeEt)
 	{
 		var rthOpen = AnalyzeGexSettings.RthOpen;
 		var rthClose = AnalyzeGexSettings.RthClose;
@@ -1339,7 +1340,7 @@ internal static class CascadeScreener
 			var et = MarketTime.ToEt(b.Timestamp);
 			var tod = et.TimeOfDay;
 			if (tod < rthOpen || tod >= rthClose) continue;
-			if (includeCurrentBar ? tod > maxTimeEt : tod >= maxTimeEt) continue;
+			if (tod >= maxTimeEt) continue;
 			list.Add(b);
 		}
 		list.Sort((a, b) => a.Timestamp.CompareTo(b.Timestamp));

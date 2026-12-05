@@ -52,7 +52,7 @@ internal sealed class CascadeReplaySession
 		var snapshot = AnalyzeGexCommand.LoadOiSnapshot(oiPath);
 		if (snapshot.Quotes.Count == 0) return (null, "empty data/oi snapshot");
 
-		var dayBars = await CascadeScreener.LoadSessionRthBarsAsync(ticker, date + MarketCalendar.CloseTimeEt(date), intradayCache: null, includeCurrentBar: false, ct);
+		var dayBars = await CascadeScreener.LoadSessionRthBarsAsync(ticker, date + MarketCalendar.CloseTimeEt(date), intradayCache: null, ct);
 		if (dayBars.Count == 0) return (null, "no data/intraday tape");
 		return (new CascadeReplaySession(ticker, date.Date, snapshot.Quotes, dayBars, cache, riskFreeRate), null);
 	}
@@ -72,7 +72,7 @@ internal sealed class CascadeReplaySession
 
 		var quotes = CascadeScreener.BuildCausalHistoricalChain(_ticker, asOfEt, _snapshot, forceExante: false, out _, _cache);
 		if (AnalyzeGexCommand.IsOiBlackout(quotes, _ticker, _date)) return null;
-		var read = await CascadeScreener.ReadChainAsync(_ticker, spot, asOfEt, quotes, CascadeScreener.DefaultDte, CascadeScreener.DefaultStrikeRangePct / 100m, CascadeScreener.DefaultMaxStrikes, CascadeScreener.DefaultTriggerScore, rthBars, null, _priceCache, _smileCache, "schwab", includeCurrentBar: false, ct, _cache);
+		var read = await CascadeScreener.ReadChainAsync(_ticker, spot, asOfEt, quotes, CascadeScreener.DefaultDte, CascadeScreener.DefaultStrikeRangePct / 100m, CascadeScreener.DefaultMaxStrikes, CascadeScreener.DefaultTriggerScore, rthBars, null, _priceCache, _smileCache, "schwab", ct, _cache);
 		return read == null ? null : new CascadeLiveRead(read.Value.Reading, read.Value.ExpiryCount, spot, quotes);
 	}
 }

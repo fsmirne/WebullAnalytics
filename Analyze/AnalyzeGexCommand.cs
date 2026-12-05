@@ -239,7 +239,7 @@ internal sealed class AnalyzeGexCommand : AsyncCommand<AnalyzeGexSettings>
 			}
 			else
 			{
-				var bars = await CascadeScreener.LoadSessionRthBarsAsync(ticker, asOf, intradayCache: null, includeCurrentBar: false, cancellation);
+				var bars = await CascadeScreener.LoadSessionRthBarsAsync(ticker, asOf, intradayCache: null, cancellation);
 				if (bars.Count == 0)
 				{
 					AnsiConsole.MarkupLine($"[red]No {Markup.Escape(ticker)} 1-minute bars for {asOf:yyyy-MM-dd} before {asOf:HH:mm} ET — the spot at the instant comes from the intraday tape (data/intraday).[/]");

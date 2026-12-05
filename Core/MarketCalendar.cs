@@ -8,7 +8,7 @@ namespace WebullAnalytics;
 /// </summary>
 internal static class MarketCalendar
 {
-	private static readonly TimeSpan RegularOpenEt = new(9, 30, 0);
+	internal static readonly TimeSpan RegularOpenEt = new(9, 30, 0);
 	private static readonly TimeSpan RegularCloseEt = new(16, 0, 0);
 	private static readonly TimeSpan EarlyCloseEt = new(13, 0, 0);
 

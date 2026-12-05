@@ -12,7 +12,7 @@ namespace WebullAnalytics.AI;
 internal sealed class AIWatchSettings : AILiveTickerSubcommandSettings
 {
 	[CommandOption("--tick <SECONDS>")]
-	[Description("Override watch.tickIntervalSeconds, managementIntervalSeconds and openerIntervalSeconds.")]
+	[Description("Override the management tick cadence (watch.managementIntervalSeconds / tickIntervalSeconds): divides 60 or whole minutes. The opener keeps watch.openerIntervalSeconds, on minute boundaries.")]
 	public int? Tick { get; set; }
 
 	[CommandOption("--duration <DURATION>")]
@@ -36,7 +36,7 @@ internal sealed class AIWatchSettings : AILiveTickerSubcommandSettings
 	public string? Tif { get; set; }
 
 	[CommandOption("--start <TIME>")]
-	[Description("Wait until this time (ET, HH:mm or HH:mm:ss) before the first tick. Overrides config startTime. Example: --start 09:30:30.")]
+	[Description("Wait until this time (ET, HH:mm or HH:mm:ss) before the first tick. Overrides config startTime. Example: --start 09:31.")]
 	public string? Start { get; set; }
 
 	public override ValidationResult Validate()
@@ -46,6 +46,8 @@ internal sealed class AIWatchSettings : AILiveTickerSubcommandSettings
 
 		if (Tick.HasValue && (Tick.Value < 1 || Tick.Value > 3600))
 			return ValidationResult.Error($"--tick: must be in [1, 3600], got {Tick.Value}");
+		if (Tick.HasValue && !WatchClock.LandsOnMinutes(Tick.Value))
+			return ValidationResult.Error($"--tick: ticks fall on clock slots that must include every minute boundary, so it must divide 60 or be whole minutes, got {Tick.Value}");
 		if (Duration != null && !TryParseDuration(Duration, out _))
 			return ValidationResult.Error($"--duration: must be like '6h' or '90m', got '{Duration}'");
 		if (Tif != null && !string.Equals(Tif, "day", StringComparison.OrdinalIgnoreCase) && !string.Equals(Tif, "gtc", StringComparison.OrdinalIgnoreCase))
@@ -87,9 +89,10 @@ internal sealed class AIWatchCommand : AsyncCommand<AIWatchSettings>
 		// Held from here, not from the first tick: a machine that idles to sleep while waiting for startTime never starts the watch at all.
 		using var awake = SleepInhibitor.Acquire("wa ai watch is managing positions");
 
-		// --tick overrides every interval; otherwise each falls back to tickIntervalSeconds. The loop runs at the management cadence and starts the opener when it is due.
-		var mgmtSeconds = settings.Tick ?? config.Watch.ManagementIntervalSeconds ?? config.Watch.TickIntervalSeconds;
-		var openerInterval = TimeSpan.FromSeconds(settings.Tick ?? config.Watch.OpenerIntervalSeconds ?? config.Watch.TickIntervalSeconds);
+		// Ticks fall on the clock's slots of the management interval (--tick overrides it), and the opener runs on the tick at each minute boundary
+		// it is due (WatchClock): the instants the backtest decides at.
+		var mgmtInterval = TimeSpan.FromSeconds(settings.Tick ?? config.Watch.ManagementIntervalSeconds ?? config.Watch.TickIntervalSeconds);
+		var openerInterval = TimeSpan.FromSeconds(config.Watch.EffectiveOpenerIntervalSeconds);
 
 		// Optional scheduled first-tick: wait until config.Watch.StartTime (ET) before entering the loop.
 		// stopAt is computed AFTER the wait so --duration is relative to the start time, not launch time.
@@ -144,7 +147,7 @@ internal sealed class AIWatchCommand : AsyncCommand<AIWatchSettings>
 			openEvaluator = new OpenCandidateEvaluator(config, quotes, settings.Pricing, priceCache, enableChainSnapshot: true);
 		}
 
-		AnsiConsole.MarkupLine($"[bold]ai watch[/] ticker={config.Ticker} manage={mgmtSeconds}s opener={openerInterval.TotalSeconds:0}s stopAt={stopAt:HH:mm:ss} source={LiveQuoteSource.VendorName(vendor)}");
+		AnsiConsole.MarkupLine($"[bold]ai watch[/] ticker={config.Ticker} manage={mgmtInterval.TotalSeconds:0}s opener={openerInterval.TotalSeconds:0}s on the clock's minute boundaries stopAt={stopAt:HH:mm:ss} source={LiveQuoteSource.VendorName(vendor)}");
 
 		// Mirror `wa ai scan`'s debug banner so watch is never silent in debug mode: when the opener
 		// finds nothing the only other debug output (the per-structure breakdown) doesn't fire, leaving
@@ -163,7 +166,9 @@ internal sealed class AIWatchCommand : AsyncCommand<AIWatchSettings>
 			config, LiveQuoteSource.VendorName(vendor), settings.EmitManagementProposals, BypassOpenerDailyCap: false, Repricer: repricer, Stops: brokerStops,
 			CascadeOpener: openEvaluator != null ? AIContext.BuildCascadeOpener(config, LiveQuoteSource.VendorName(vendor)) : null, ActionGate: new SemaphoreSlim(1, 1), Latest: new LatestCycle());
 		var opener = new WatchOpenerRunner(deps, openEvaluator, openSink, debug);
-		var openerDueAt = DateTime.MinValue;
+		// The first tick waits for its slot; the opener's first run is the first opener slot from then (a minute boundary).
+		try { await DelayUntilAsync(WatchClock.SlotAtOrAfter(DateTime.Now, mgmtInterval), cancellation); } catch (OperationCanceledException) { return 0; }
+		var openerDueAt = WatchClock.SlotAtOrAfter(DateTime.Now, openerInterval);
 
 		// Entry window (ET, opener.earliestEntryTimeEt..latestEntryTimeEt): outside it the watch loop stops SUBMITTING
 		// opens — nulling the opener executor for the tick suppresses ONLY auto-execution (proposals still render,
@@ -175,11 +180,9 @@ internal sealed class AIWatchCommand : AsyncCommand<AIWatchSettings>
 		{
 			if (!settings.IgnoreMarketHours && !IsMarketOpen())
 			{
-				try { await Task.Delay(TimeSpan.FromSeconds(mgmtSeconds), cancellation); } catch (OperationCanceledException) { break; }
+				try { await DelayUntilAsync(WatchClock.NextSlot(DateTime.Now, mgmtInterval), cancellation); } catch (OperationCanceledException) { break; }
 				continue;
 			}
-
-			var iterationClock = System.Diagnostics.Stopwatch.StartNew();
 
 			// An opener run that hit an auth failure or too many consecutive failures ends the watch, as the same faults do for a management tick.
 			if (opener.Unauthorized) return 2;
@@ -223,10 +226,12 @@ internal sealed class AIWatchCommand : AsyncCommand<AIWatchSettings>
 				}
 
 				// The opener runs in the background off this tick's frame once it is due and the previous run has finished, so scoring never delays the next management tick.
-				if (openEvaluator != null && tick.Frame != null && opener.Idle && now >= openerDueAt)
+				// In the session it waits for the first closed regular-hours bar (09:31), whatever startTime says: the backtest never decides before it.
+				var sessionReady = settings.IgnoreMarketHours || WatchClock.HasClosedSessionBar(etTimeOfDay);
+				if (openEvaluator != null && tick.Frame != null && opener.Idle && sessionReady && now >= openerDueAt)
 				{
 					opener.Start(tick.Frame, tick.MgmtCount, outsideWindow, cancellation);
-					openerDueAt = now + openerInterval;
+					openerDueAt = WatchClock.NextSlot(now, openerInterval);
 				}
 
 				ticksRun++;
@@ -260,7 +265,7 @@ internal sealed class AIWatchCommand : AsyncCommand<AIWatchSettings>
 				}
 			}
 
-			try { await Task.Delay(NextTickDelay(TimeSpan.FromSeconds(mgmtSeconds), iterationClock.Elapsed), cancellation); } catch (OperationCanceledException) { break; }
+			try { await DelayUntilAsync(WatchClock.NextSlot(DateTime.Now, mgmtInterval), cancellation); } catch (OperationCanceledException) { break; }
 		}
 
 		await opener.DrainAsync();
@@ -269,11 +274,13 @@ internal sealed class AIWatchCommand : AsyncCommand<AIWatchSettings>
 		return 0;
 	});
 
-	/// <summary>The shortest pause between two ticks, so a tick that overruns its interval cannot turn the loop into back-to-back broker and quote calls.</summary>
-	internal static readonly TimeSpan MinTickGap = TimeSpan.FromSeconds(1);
-
-	/// <summary>How long to sleep after a tick that took <paramref name="elapsed"/>, so ticks start <paramref name="interval"/> apart (a fixed rate, not an interval after each tick ends).</summary>
-	internal static TimeSpan NextTickDelay(TimeSpan interval, TimeSpan elapsed) => interval - elapsed > MinTickGap ? interval - elapsed : MinTickGap;
+	/// <summary>Sleeps until the wall clock reaches <paramref name="target"/>. A timer can wake a few milliseconds early, and a tick that starts before its
+	/// slot would miss an opener run due on it, so the sleep repeats until the target has passed. A tick that overruns its slot starts at the next one.</summary>
+	private static async Task DelayUntilAsync(DateTime target, CancellationToken cancellation)
+	{
+		for (var left = target - DateTime.Now; left > TimeSpan.Zero; left = target - DateTime.Now)
+			await Task.Delay(left, cancellation);
+	}
 
 	// NYSE regular session, hardcoded. The watch loop is the only consumer; every other code path
 	// reuses MarketCalendar.IsOpen for day-of-week / holiday handling. If we ever need to support a

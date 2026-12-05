@@ -60,6 +60,49 @@ public class OpenerConfigValidationTests
 		Assert.Contains("watch.openerIntervalSeconds", AIConfigLoader.Validate(cfg) ?? "");
 	}
 
+	[Theory]
+	[InlineData(15, null)]
+	[InlineData(null, 15)]   // the opener interval falls back to the tick interval
+	[InlineData(90, null)]
+	public void OpenerIntervalMustBeWholeMinutes(int? openerSeconds, int? tickSeconds)
+	{
+		var cfg = MinimalValidConfig();
+		cfg.Watch.OpenerIntervalSeconds = openerSeconds;
+		if (tickSeconds is { } t) cfg.Watch.TickIntervalSeconds = t;
+		Assert.Contains("watch.openerIntervalSeconds", AIConfigLoader.Validate(cfg) ?? "");
+	}
+
+	[Fact]
+	public void FastTicksWithAMinuteOpenerAreValid()
+	{
+		var cfg = MinimalValidConfig();
+		cfg.Watch.TickIntervalSeconds = 15;
+		cfg.Watch.ManagementIntervalSeconds = 5;
+		cfg.Watch.OpenerIntervalSeconds = 60;
+		Assert.Null(AIConfigLoader.Validate(cfg));
+	}
+
+	[Theory]
+	[InlineData(7, null)]
+	[InlineData(60, 45)]
+	public void TickIntervalsMustLandOnEveryMinuteBoundary(int tickSeconds, int? managementSeconds)
+	{
+		var cfg = MinimalValidConfig();
+		cfg.Watch.TickIntervalSeconds = tickSeconds;
+		cfg.Watch.ManagementIntervalSeconds = managementSeconds;
+		Assert.Contains(managementSeconds == null ? "watch.tickIntervalSeconds" : "watch.managementIntervalSeconds", AIConfigLoader.Validate(cfg) ?? "");
+	}
+
+	[Theory]
+	[InlineData(30)]
+	[InlineData(90)]
+	public void CascadeReadSecondsMustBeWholeMinutes(int seconds)
+	{
+		var cfg = MinimalValidConfig();
+		cfg.Opener.Cascade.ReadSeconds = seconds;
+		Assert.Contains("opener.cascade.readSeconds", AIConfigLoader.Validate(cfg) ?? "");
+	}
+
 	[Fact]
 	public void TopNPerTickerMustBePositive()
 	{

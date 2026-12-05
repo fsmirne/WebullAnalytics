@@ -219,7 +219,8 @@ internal sealed class OpenerConfig
 internal sealed class OpenerCascadeConfig
 {
 	[JsonPropertyName("enabled")] public bool Enabled { get; set; } = false;
-	/// <summary>Seconds between cascade reads. Each read fetches the whole chain out to 30 DTE, so it runs on its own clock, not on every watch tick.</summary>
+	/// <summary>Seconds between cascade reads, whole minutes: reads fall on minute boundaries, as the backtest's do (<see cref="WatchClock"/>). Each read
+	/// fetches the whole chain out to 30 DTE, so it runs on its own clock, not on every watch tick.</summary>
 	[JsonPropertyName("readSeconds")] public int ReadSeconds { get; set; } = 60;
 	/// <summary>How long after a setup's first confirmation its trade may still be proposed when the auto-executor has not acted on it yet (quote
 	/// guard, broker refresh failure, cash) and the setup is still confirmed. 0 = the first confirmation's tick only.</summary>
