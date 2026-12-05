@@ -490,9 +490,7 @@ internal static class RiskDiagnosticProbeBuilder
 					reason = "config failed to load";
 				else
 				{
-					config.Opener.Indicators = config.Indicators; // same wiring as ResolveConfig — cfg-only helpers reach indicators through Opener
-					AIConfigLoader.PopulateRealizedEv(config);    // copy rules.stopLoss/takeProfit + execution into the scorer's EV bundle
-					var err = AIConfigLoader.Validate(config);
+					var err = AIConfigLoader.Prepare(config);
 					if (err == null) result = config;
 					else reason = hasTickerConfig
 						? $"ai-config.{key}.json is invalid: {err}"

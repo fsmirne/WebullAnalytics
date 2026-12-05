@@ -12,50 +12,25 @@ namespace WebullAnalytics.AI;
 ///
 /// Either file alone is a valid config — when only one exists, that file is the config. When
 /// both exist, the override wins on every overlapping key. Returns null with a stderr message
-/// if neither file exists or the JSON is unparseable.
+/// if no file exists, or any is unparseable or carries an unknown option.
 /// </summary>
 internal static class AIConfigMerge
 {
-	/// <summary>Loads <paramref name="basePath"/>, optionally merges <paramref name="overridePath"/>
-	/// on top, and deserializes the result as <see cref="AIConfig"/>. Either path may be null or
-	/// non-existent; at least one of them must point to a valid JSON file.</summary>
-	public static AIConfig? LoadMerged(string? basePath, string? overridePath)
-	{
-		var baseNode = TryReadJsonNode(basePath);
-		var overrideNode = TryReadJsonNode(overridePath);
-
-		if (baseNode == null && overrideNode == null)
-			return null;
-
-		var merged = DeepMerge(baseNode, overrideNode);
-		if (merged == null) return null;
-
-		try
-		{
-			return JsonSerializer.Deserialize<AIConfig>(merged.ToJsonString());
-		}
-		catch (JsonException ex)
-		{
-			Console.Error.WriteLine($"Error: failed to deserialize merged ai-config: {ex.Message}");
-			return null;
-		}
-	}
-
 	/// <summary>Folds an ordered list of config layers (base → ticker → strategy), deep-merging each
 	/// onto the accumulated result so the last (most specific) layer wins. Null/non-existent paths are
-	/// skipped; returns null only when none of the layers exist or the merged JSON is unparseable.</summary>
+	/// skipped. Each layer is checked on its own before merging (<see cref="ConfigSchema"/>): a layer that is
+	/// not valid JSON or carries a key <see cref="AIConfig"/> does not read fails the whole load, naming the
+	/// file and key, rather than running without it. Returns null on that, or when none of the layers exist.</summary>
 	public static AIConfig? LoadMerged(params string?[] paths)
 	{
 		JsonNode? acc = null;
-		var any = false;
 		foreach (var path in paths)
 		{
-			var node = TryReadJsonNode(path);
-			if (node == null) continue;
-			acc = DeepMerge(acc, node);
-			any = true;
+			if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) continue;
+			if (ConfigSchema.CheckFile(path, typeof(AIConfig)) is { } error) { Console.Error.WriteLine($"Error: {path}: {error}"); return null; }
+			acc = DeepMerge(acc, JsonNode.Parse(File.ReadAllText(path)));
 		}
-		if (!any || acc == null) return null;
+		if (acc == null) return null;
 		try
 		{
 			return JsonSerializer.Deserialize<AIConfig>(acc.ToJsonString());
@@ -63,20 +38,6 @@ internal static class AIConfigMerge
 		catch (JsonException ex)
 		{
 			Console.Error.WriteLine($"Error: failed to deserialize merged ai-config: {ex.Message}");
-			return null;
-		}
-	}
-
-	private static JsonNode? TryReadJsonNode(string? path)
-	{
-		if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return null;
-		try
-		{
-			return JsonNode.Parse(File.ReadAllText(path));
-		}
-		catch (JsonException ex)
-		{
-			Console.Error.WriteLine($"Error: failed to parse '{path}': {ex.Message}");
 			return null;
 		}
 	}

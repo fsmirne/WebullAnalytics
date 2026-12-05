@@ -161,6 +161,7 @@ class Program
 					cfg.AddCommand<AI.AIConfigShowCommand>("show");
 					cfg.AddCommand<AI.AIConfigInitCommand>("init");
 					cfg.AddCommand<AI.AIConfigFormatCommand>("format");
+					cfg.AddCommand<AI.AIConfigCheckCommand>("check");
 				});
 			});
 			config.AddBranch("data", data =>

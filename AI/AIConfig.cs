@@ -535,6 +535,16 @@ internal static class AIConfigLoader
 	/// pct-of-max-profit 0. Previously the configured percentage was copied regardless, so SPY DC2 (stop disabled) and SPY
 	/// 0DTE ranked every candidate against a 50%/60% stop that was never placed — e.g. a 0DTE put spread scored +$8.19 "real"
 	/// EV against a hold-to-expiry EV of −$5.58 (2026-10-09).</para></summary>
+	/// <summary>Finishes a merged config for use and validates it: shares <c>indicators</c> with the opener (cfg-only
+	/// helpers reach them through it), copies the realized-EV inputs (<see cref="PopulateRealizedEv"/>), then
+	/// <see cref="Validate"/>. Returns the validation error, or null when the config is usable.</summary>
+	internal static string? Prepare(AIConfig config)
+	{
+		config.Opener.Indicators = config.Indicators;
+		PopulateRealizedEv(config);
+		return Validate(config);
+	}
+
 	internal static void PopulateRealizedEv(AIConfig config)
 	{
 		var ev = config.Opener.RealizedExpectancy;

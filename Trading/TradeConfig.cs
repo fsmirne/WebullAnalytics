@@ -21,7 +21,8 @@ internal sealed class TradeAccount
 internal static class TradeConfig
 {
 	/// <summary>Loads api-config.json and returns it for callers that need account lookup. Returns null
-	/// (with stderr message) if the file is missing, malformed, or has no accounts configured.</summary>
+	/// (with stderr message) if the file is missing, malformed, carries an option ApiConfig does not read
+	/// (<see cref="ConfigSchema"/>), or has no accounts configured.</summary>
 	internal static ApiConfig? Load(bool quiet = false)
 	{
 		var path = Program.ResolvePath(Program.ApiConfigPath);
@@ -32,6 +33,11 @@ internal static class TradeConfig
 				Console.Error.WriteLine($"Error: api config not found at '{Program.ApiConfigPath}'.");
 				Console.Error.WriteLine($"  Run: cp api-config.example.json {Program.ApiConfigPath} and edit.");
 			}
+			return null;
+		}
+		if (ConfigSchema.CheckFile(path, typeof(ApiConfig)) is { } schemaError)
+		{
+			if (!quiet) Console.Error.WriteLine($"Error: {Program.ApiConfigPath}: {schemaError}");
 			return null;
 		}
 		try

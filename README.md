@@ -1075,6 +1075,11 @@ ai config subcommands:
                            --structures takes name or name:side; side (put, call, both; default both) limits a one-option-type
                            structure (longCalendar, longDiagonal, condor, shortVertical, longVertical, longCallPut) to that option type, e.g. --structures condor:put,shortVertical:put. The same
                            opener.structures.<name>.side key can be set by hand in any strategy layer.
+  wa ai config check
+                           Audit every config in the data folder: each ai-config*.json and api-config.json for options its type does
+                           not read (a typo or removed option is an error, never silently ignored), then every strategy layer merged
+                           with its base and ticker layers and validated as a run loads it. Exit code 1 when anything fails. Every run
+                           rejects a layer with an unknown option the same way, naming the file and the key path.
   wa ai config format <path>
                            Rewrite an existing JSON config file in house style (tab-indented, LF, one-line structure blocks).
 

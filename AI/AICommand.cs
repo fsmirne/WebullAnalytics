@@ -124,10 +124,8 @@ internal static class AIContext
 		config.Ticker = ticker;
 		config.Strategy = strategy;
 		if (!string.IsNullOrWhiteSpace(settings.LogLevel)) config.LogLevel = settings.LogLevel;
-		config.Opener.Indicators = config.Indicators;        // shared indicators reachable from cfg-only helpers
-		AIConfigLoader.PopulateRealizedEv(config);           // copy rules.stopLoss/takeProfit + execution into the scorer's EV bundle
 
-		var err = AIConfigLoader.Validate(config);
+		var err = AIConfigLoader.Prepare(config);
 		if (err != null) { Console.Error.WriteLine($"Error: ai-config: {err}"); return null; }
 
 		// Drive the process-wide console verbosity gate from the resolved log level so low-level progress
