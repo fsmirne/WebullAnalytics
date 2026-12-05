@@ -55,13 +55,13 @@ internal sealed class AICompareSettings : AISingleTickerSubcommandSettings
 /// <c>wa ai compare</c> — live vs backtest compare: what the live opener's picks earned against what the backtest's own picks earned,
 /// from the same starting cash, through the same engine, quotes, sizing rule and exit rules. Two runs over one window:
 /// <list type="bullet">
-/// <item>Live path: each day's live pick from the proposal log, booked at the time live picked it and its live submit price
+/// <item>Live path: each day's live picks from the proposal log (the scored opener's, and each cascade setup's: <see cref="ProposalReplayOpen.Entry"/>), booked at the time live picked it and its live submit price
 /// (<see cref="ProposalReplayLoader"/>, the backtest's <c>--replay</c>), sized from this path's own equity — never at the size the real account
 /// proposed, which was a different amount of money.</item>
 /// <item>Backtest path: a plain backtest. It opens whenever its own opener opens; it is not pinned to live's minute (a live watch that started
 /// late is a data failure, not something to compensate for).</item>
 /// </list>
-/// Whether the two paths picked the same trade at the same moment is <c>wa ai verify</c>'s question. Scored strategies only.
+/// Whether the two paths picked the same trade at the same moment is <c>wa ai verify</c>'s question.
 /// </summary>
 internal sealed class AICompareCommand : AsyncCommand<AICompareSettings>
 {
@@ -73,12 +73,6 @@ internal sealed class AICompareCommand : AsyncCommand<AICompareSettings>
 		var config = AIContext.ResolveConfig(settings);
 		if (config == null) return 1;
 		config.Ticker = settings.Ticker.ToUpperInvariant();
-		if (config.Opener.Cascade.Enabled)
-		{
-			Console.Error.WriteLine("Error: wa ai compare supports scored strategies only; cascade strategies are not replayed from the proposal log yet.");
-			return 1;
-		}
-
 		var until = settings.Until != null ? ParseDate(settings.Until) : BacktestEnvironment.LastBackfilledSession();
 		var requestedSince = settings.Since != null ? ParseDate(settings.Since) : DateTime.MinValue;
 		var proposalPath = ProposalLog.ResolvedPath(config.Ticker, config.Strategy);

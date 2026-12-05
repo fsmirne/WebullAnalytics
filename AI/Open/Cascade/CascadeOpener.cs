@@ -259,7 +259,7 @@ internal sealed class CascadeOpener
 		if (first == null) _ledger.Append(entry);
 		else notices.Add($"[dim]{Markup.Escape(label)}: first confirmed at {Markup.Escape(first.TimeEt)} ET and not yet placed — proposing again.[/]");
 		_pending[proposal.Fingerprint] = entry with { Outcome = CascadeSignalLedger.Placed, Detail = proposal.Legs.Describe() };
-		trades.Add(new CascadeTradeSection.Trade(proposal with { Rationale = $"cascade {label} {score}/100 — {proposal.Rationale}", Spot = read.Spot }, $"{label} {score}/100"));
+		trades.Add(new CascadeTradeSection.Trade(proposal with { Rationale = $"{CascadeRationale.Header(label, score)} — {proposal.Rationale}", Spot = read.Spot }, $"{label} {score}/100"));
 	}
 
 	/// <summary>The setup (and neutral side) a proposal this opener returned belongs to; null once it has been acted on.</summary>

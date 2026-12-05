@@ -20,8 +20,8 @@ public class ProposalReplayLoaderTests : IDisposable
 	/// explicit ET offset (-04:00) so the loader's ET conversion is machine-timezone-independent in tests.</summary>
 	private static string OpenRecord(string ts, string structure = "LongCalendar", int qty = 2, decimal finalScore = 0.5m, string? informational = null, bool blocked = false, string mode = "watch", decimal? capitalAtRisk = 143m, int rank = 1,
 		string legsJson = "[{\"action\":\"sell\",\"symbol\":\"SPY   260715C00620000\",\"qty\":2},{\"action\":\"buy\",\"symbol\":\"SPY   260814C00620000\",\"qty\":2}]",
-		string quotesJson = "[{\"symbol\":\"SPY   260715C00620000\",\"bid\":0.90,\"ask\":0.92},{\"symbol\":\"SPY   260814C00620000\",\"bid\":2.33,\"ask\":2.34}]")
-		=> $"{{\"type\":\"open\",\"ts\":\"{ts}\",\"mode\":\"{mode}\",\"rank\":{rank},{(informational != null ? $"\"informational\":{informational}," : "")}\"ticker\":\"SPY\",\"strategy\":\"TEST\",\"structure\":\"{structure}\",\"legs\":{legsJson},\"qty\":{qty},{(capitalAtRisk.HasValue ? $"\"capitalAtRisk\":{capitalAtRisk.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)}," : "")}\"finalScore\":{finalScore},\"cashReserveBlocked\":{(blocked ? "true" : "false")},\"diagnostic\":{{\"spotAtEvaluation\":620.5,\"probe\":{{\"legQuotes\":{quotesJson}}}}}}}";
+		string quotesJson = "[{\"symbol\":\"SPY   260715C00620000\",\"bid\":0.90,\"ask\":0.92},{\"symbol\":\"SPY   260814C00620000\",\"bid\":2.33,\"ask\":2.34}]", string? rationale = null)
+		=> $"{{\"type\":\"open\",\"ts\":\"{ts}\",\"mode\":\"{mode}\",\"rank\":{rank},{(rationale != null ? $"\"rationale\":\"{rationale}\"," : "")}{(informational != null ? $"\"informational\":{informational}," : "")}\"ticker\":\"SPY\",\"strategy\":\"TEST\",\"structure\":\"{structure}\",\"legs\":{legsJson},\"qty\":{qty},{(capitalAtRisk.HasValue ? $"\"capitalAtRisk\":{capitalAtRisk.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)}," : "")}\"finalScore\":{finalScore},\"cashReserveBlocked\":{(blocked ? "true" : "false")},\"diagnostic\":{{\"spotAtEvaluation\":620.5,\"probe\":{{\"legQuotes\":{quotesJson}}}}}}}";
 
 	[Fact]
 	public void ReturnsEachTicksTopPickAtOrAfter0930InTimeOrder()
@@ -168,5 +168,39 @@ public class ProposalReplayLoaderTests : IDisposable
 		var (opens, _) = ProposalReplayLoader.Load(_path, Since, Until, new OpenerConfig { MinScoreToOpen = 0.1m });
 		var open = Assert.Single(opens);
 		Assert.Equal(new DateTime(2026, 7, 15, 9, 31, 2), open.OpenEt);
+	}
+
+	[Fact]
+	public void EachCascadeSetupIsItsOwnEntryOfTheDay()
+	{
+		// SPXW 2026-12-04: the BEAR TRAP's credit vertical at 09:42 and the BEAR CASCADE's long put at 13:07 both traded live — each setup
+		// trades once a day on its own, so the second must not be dropped as a later pick of the same day.
+		File.WriteAllLines(_path, new[]
+		{
+			OpenRecord("2026-07-15T09:42:37.0000000-04:00", capitalAtRisk: 1820m, rationale: "cascade BEAR TRAP 70/100 — credit $180.00"),
+			OpenRecord("2026-07-15T10:30:00.0000000-04:00", capitalAtRisk: 150m, rationale: "cascade NEUTRAL put 55/100 — debit $150.00"),
+			OpenRecord("2026-07-15T13:07:20.0000000-04:00", capitalAtRisk: 895m, rationale: "cascade BEAR CASCADE 74/100 — debit $895.00"),
+			OpenRecord("2026-07-15T13:08:19.0000000-04:00", capitalAtRisk: 755m, rationale: "cascade BEAR CASCADE 74/100 — debit $755.00"),
+			OpenRecord("2026-07-15T14:00:00.0000000-04:00", capitalAtRisk: 300m, rationale: "cascade BEAR TRAP (lean 60) 60/100 — debit $300.00"),
+		});
+		var (opens, warnings) = ProposalReplayLoader.Load(_path, Since, Until, new OpenerConfig { MinScoreToOpen = 0.1m });
+		Assert.Empty(warnings);
+		Assert.Equal(new[] { ("cascade:BearTrap", 1820m), ("cascade:Neutral:put", 150m), ("cascade:BearCascade", 895m), ("cascade:BearCascade", 755m), ("cascade:BearTrap", 300m) },
+			opens.Select(o => (o.Entry, o.CapitalAtRiskPerContract!.Value)));
+	}
+
+	[Fact]
+	public void AnUnreplayableCascadePickEndsOnlyItsOwnSetupsPicks()
+	{
+		File.WriteAllLines(_path, new[]
+		{
+			OpenRecord("2026-07-15T09:42:00.0000000-04:00", rationale: "cascade BEAR TRAP 70/100 — x", quotesJson: "[]"),           // no leg quotes: the BEAR TRAP is done for the day
+			OpenRecord("2026-07-15T09:43:00.0000000-04:00", rationale: "cascade BEAR TRAP 70/100 — x"),
+			OpenRecord("2026-07-15T13:07:00.0000000-04:00", rationale: "cascade BEAR CASCADE 74/100 — x"),
+			OpenRecord("2026-07-15T13:10:00.0000000-04:00"),                                                                         // the scored opener's pick
+		});
+		var (opens, warnings) = ProposalReplayLoader.Load(_path, Since, Until, new OpenerConfig { MinScoreToOpen = 0.1m });
+		Assert.Contains("replays no cascade:BearTrap pick", Assert.Single(warnings));
+		Assert.Equal(new[] { "cascade:BearCascade", ProposalReplayOpen.OpenerEntry }, opens.Select(o => o.Entry));
 	}
 }

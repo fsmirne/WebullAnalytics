@@ -70,11 +70,11 @@ internal sealed class BacktestRunner
 	private Open.Cascade.CascadeSignalLedger? _cascadeLedger;
 	/// <summary>Cascade trades the opener proposed that the book did not take, by setup (and neutral side), with the reason (sized to zero, refused by the book, the daily cap).</summary>
 	private readonly List<(Analyze.CascadeRegime Setup, string? Side, string Reason)> _cascadeUnfilled = new();
-	private readonly List<(DateTime OpenEt, string Reason)> _replayUnsized = new();
+	private readonly List<(DateTime OpenEt, string Entry, string Reason)> _replayUnsized = new();
 
-	/// <summary>Per day, the first live pick the book could not size (risk budget, free cash or buying power below one contract), in time order.
-	/// A later pick of that day may still have booked (<see cref="ProposalReplayOpen.Qty"/>).</summary>
-	public IReadOnlyList<(DateTime OpenEt, string Reason)> ReplayUnsized => _replayUnsized;
+	/// <summary>Per day and entry (<see cref="ProposalReplayOpen.Entry"/>), the first live pick the book could not size (risk budget, free cash or
+	/// buying power below one contract), in time order. A later pick of that entry and day may still have booked (<see cref="ProposalReplayOpen.Qty"/>).</summary>
+	public IReadOnlyList<(DateTime OpenEt, string Entry, string Reason)> ReplayUnsized => _replayUnsized;
 	/// <summary>The reading the cascade opener's reader hands back: set by the day loop just before each evaluation.</summary>
 	private Analyze.CascadeLiveRead? _cascadeRead;
 	/// <summary>Today's cascade readings (null without any), the next one <see cref="AdvanceDayThroughAsync"/> evaluates, and today's
@@ -240,23 +240,21 @@ internal sealed class BacktestRunner
 				{
 					// The opener sizes every minute of a day against the account read once, here (TryOpenAcrossDayAsync's postCash/postAccount).
 					var (dayCash, dayAccount) = await _positions.GetAccountStateAsync(step, cancellation);
-					var livePickBooked = false;
-					var unsizedRecorded = false;
+					// One live pick per entry (the scored opener, each cascade setup): the first of its picks the book can size.
+					var booked = new HashSet<string>();
+					var unsizedRecorded = new HashSet<string>();
 					foreach (var o in todaysOpens)
 					{
-						if (o.Qty == null && livePickBooked) continue;
+						if (o.Qty == null && booked.Contains(o.Entry)) continue;
 						await AdvanceDayThroughAsync(step, evaluator, tickerSet, o.OpenEt, cancellation);
 						var (qty, unsized) = ResolveReplayQty(o, dayCash, dayAccount);
 						if (qty >= 1)
 						{
 							OpenLegsIntoBook(o.OpenEt, o.Ticker, o.StructureKind, o.Legs, qty, o.Spot, o.RawScore, o.FinalScore, o.RepIv, o.ApplySlippage);
-							livePickBooked |= o.Qty == null;
+							if (o.Qty == null) booked.Add(o.Entry);
 						}
-						else if (!unsizedRecorded)
-						{
-							_replayUnsized.Add((o.OpenEt, unsized ?? "sized to 0"));
-							unsizedRecorded = true;
-						}
+						else if (unsizedRecorded.Add(o.Entry))
+							_replayUnsized.Add((o.OpenEt, o.Entry, unsized ?? "sized to 0"));
 					}
 				}
 			}

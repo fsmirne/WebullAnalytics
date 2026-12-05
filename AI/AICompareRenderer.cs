@@ -10,7 +10,7 @@ namespace WebullAnalytics.AI;
 /// </summary>
 internal static class AICompareRenderer
 {
-	public static void Render(BacktestResult live, BacktestResult bt, IReadOnlyList<(DateTime OpenEt, string Reason)> liveUnsized, IReadOnlyList<ProposalReplayOpen> livePicks, bool showFills)
+	public static void Render(BacktestResult live, BacktestResult bt, IReadOnlyList<(DateTime OpenEt, string Entry, string Reason)> liveUnsized, IReadOnlyList<ProposalReplayOpen> livePicks, bool showFills)
 	{
 		AnsiConsole.WriteLine();
 		if (showFills)
@@ -19,20 +19,31 @@ internal static class AICompareRenderer
 			BacktestSummaryRenderer.RenderFillsTable(bt, "Backtest — fill ledger");
 		}
 		var liveTraded = Trades(live).ToList();
-		// A day's first live pick the book could not size: a note on the day's trade when a later pick booked, else the day's only live row.
-		var unsizedByDay = liveUnsized.ToDictionary(u => u.OpenEt.Date);
-		var unsizedDays = unsizedByDay.Values.Where(u => liveTraded.All(t => t.OpenEt.Date != u.OpenEt.Date)).ToList();
-		var liveTrades = liveTraded
-			.Concat(unsizedDays.Select(u => new Trade(u.OpenEt, livePicks.First(p => p.OpenEt == u.OpenEt).Legs.Select(l => (l.Action.ToLowerInvariant(), l.Symbol)).ToList(), 0, null, false)))
-			.ToLookup(t => t.OpenEt.Date);
-		RenderTrades(liveTrades, Trades(bt).ToLookup(t => t.OpenEt.Date), unsizedByDay, live, bt);
-		RenderSummary(live, bt, unsizedDays.Count);
+		// An entry's first live pick of a day the book could not size: a note on that entry's trade when a later pick of it booked, else a live row of its own.
+		var entryAt = livePicks.ToDictionary(p => p.OpenEt, p => p.Entry);
+		var notes = new Dictionary<DateTime, string>();
+		var unsizedRows = new List<Trade>();
+		foreach (var u in liveUnsized)
+		{
+			var booked = liveTraded.FirstOrDefault(t => t.OpenEt.Date == u.OpenEt.Date && entryAt.GetValueOrDefault(t.OpenEt) == u.Entry);
+			if (booked != null)
+			{
+				notes[booked.OpenEt] = $"live {u.OpenEt:HH:mm} pick not sized ({u.Reason}); booked the {booked.OpenEt:HH:mm} pick";
+				continue;
+			}
+			unsizedRows.Add(new Trade(u.OpenEt, livePicks.First(p => p.OpenEt == u.OpenEt).Legs.Select(l => (l.Action.ToLowerInvariant(), l.Symbol)).ToList(), 0, null, false));
+			notes[u.OpenEt] = $"live not sized all day; first pick: {u.Reason}";
+		}
+		var liveTrades = liveTraded.Concat(unsizedRows).ToLookup(t => t.OpenEt.Date);
+		RenderTrades(liveTrades, Trades(bt).ToLookup(t => t.OpenEt.Date), notes, live, bt);
+		RenderSummary(live, bt, unsizedRows.Count);
 	}
 
 	/// <summary>A path's trade on a day: the lifecycle it opened, or (Pnl null, Qty 0) a day's live pick the live path's book could not size.</summary>
 	private sealed record Trade(DateTime OpenEt, IReadOnlyList<(string Action, string Symbol)> Legs, int Qty, decimal? Pnl, bool OpenAtEnd);
 
-	private static void RenderTrades(ILookup<DateTime, Trade> liveTrades, ILookup<DateTime, Trade> btTrades, IReadOnlyDictionary<DateTime, (DateTime OpenEt, string Reason)> unsizedByDay, BacktestResult live, BacktestResult bt)
+	/// <param name="notes">A note on a live row, by its open instant: a pick the live path could not size.</param>
+	private static void RenderTrades(ILookup<DateTime, Trade> liveTrades, ILookup<DateTime, Trade> btTrades, IReadOnlyDictionary<DateTime, string> notes, BacktestResult live, BacktestResult bt)
 	{
 		var days = liveTrades.Select(g => g.Key).Union(btTrades.Select(g => g.Key)).Order().ToList();
 		if (days.Count == 0) { AnsiConsole.MarkupLine("[dim]Neither path opened a trade.[/]"); return; }
@@ -48,7 +59,7 @@ internal static class AICompareRenderer
 		table.AddColumn(new TableColumn("Match").Centered().NoWrap());
 		table.AddColumn(new TableColumn("Δ").RightAligned().NoWrap());
 		// The note only ever names a live pick the live path could not size; without one the column would sit empty.
-		var showNote = unsizedByDay.Count > 0;
+		var showNote = notes.Count > 0;
 		if (showNote) table.AddColumn("Note");
 
 		foreach (var day in days)
@@ -70,7 +81,7 @@ internal static class AICompareRenderer
 					PnlCell(btt),
 					lt != null && btt != null && SameLegs(lt, btt) ? "[green]✓[/]" : "[red]✗[/]",
 					Money(delta) };
-				if (showNote) cells.Add(i == 0 && unsizedByDay.TryGetValue(day, out var u) ? Markup.Escape(UnsizedNote(u, lt)) : "");
+				if (showNote) cells.Add(lt != null && notes.TryGetValue(lt.OpenEt, out var note) ? Markup.Escape(note) : "");
 				table.AddRow(cells.ToArray());
 			}
 		}
@@ -113,9 +124,6 @@ internal static class AICompareRenderer
 
 	private static IEnumerable<Trade> Trades(BacktestResult result) =>
 		result.Lifecycles().Select(l => new Trade(l.Open.Date, l.Open.Legs.Select(x => (x.Side == Side.Buy ? "buy" : "sell", x.Symbol)).ToList(), l.Qty, l.Pnl, l.OpenAtEnd));
-
-	private static string UnsizedNote((DateTime OpenEt, string Reason) unsized, Trade? liveTrade) =>
-		liveTrade?.Pnl != null ? $"live {unsized.OpenEt:HH:mm} pick not sized ({unsized.Reason}); booked the {liveTrade.OpenEt:HH:mm} pick" : $"live not sized all day; first pick: {unsized.Reason}";
 
 	private static bool SameLegs(Trade a, Trade b) =>
 		a.Legs.Select(l => $"{l.Action}:{l.Symbol}").Order(StringComparer.Ordinal).SequenceEqual(b.Legs.Select(l => $"{l.Action}:{l.Symbol}").Order(StringComparer.Ordinal), StringComparer.OrdinalIgnoreCase);

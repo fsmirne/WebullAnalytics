@@ -1007,7 +1007,7 @@ internal sealed class AIBacktestCommand : AsyncCommand<AIBacktestSettings>
 				return 1;
 			}
 			replayOpens = loadedOpens;
-			AnsiConsole.MarkupLine($"[cyan]Proposal replay:[/] live picks on {loadedOpens.Select(o => o.OpenEt.Date).Distinct().Count()} day(s) from {Markup.Escape(proposalPath)} — opener disabled, entries at recorded submit prices, sized from this book (each day books its first pick the book can size).");
+			AnsiConsole.MarkupLine($"[cyan]Proposal replay:[/] live picks on {loadedOpens.Select(o => o.OpenEt.Date).Distinct().Count()} day(s) from {Markup.Escape(proposalPath)} — opener disabled, entries at recorded submit prices, sized from this book (each day books, per entry — the scored opener, each cascade setup — its first pick the book can size).");
 		}
 		else if (settings.OpensPath != null)
 		{

@@ -179,7 +179,6 @@ internal sealed class VerifyBacktestHarness(AIConfig config, BacktestEnvironment
 /// </summary>
 internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 {
-	private static readonly Regex CascadeRationaleRegex = new(@"cascade\s+(BULL TRAP|BEAR TRAP|BULL CASCADE|BEAR CASCADE|NEUTRAL)\s+(\d+)/100", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 	private static readonly Regex RepIvRegex = new(@"rep IV\s+([0-9.]+)%", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
 	/// <summary>Two finalScores within this fraction of the larger are a tie. Relative only: scores scale with the strategy (DC2's gate is
@@ -391,15 +390,9 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 		if (ivMatch.Success && decimal.TryParse(ivMatch.Groups[1].Value, NumberStyles.Number, CultureInfo.InvariantCulture, out var ivPct))
 			repIv = ivPct / 100m;
 
-		CascadeRegime? cascadeSetup = null;
-		int? cascadeScore = null;
-		var cm = CascadeRationaleRegex.Match(rationale);
-		if (cm.Success)
-		{
-			cascadeSetup = ParseCascadeRegime(cm.Groups[1].Value);
-			if (int.TryParse(cm.Groups[2].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var sc))
-				cascadeScore = sc;
-		}
+		var cascade = CascadeRationale.Parse(rationale);
+		CascadeRegime? cascadeSetup = cascade?.Setup;
+		int? cascadeScore = cascade?.Score;
 
 		return new LiveWatchProposal(
 			tsEt, Str(root, "structure") ?? "", legs, spot, netPerShare, Dec(root, "rawScore"), Dec(root, "finalScore"), repIv,
@@ -805,16 +798,6 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 		bes.Sort();
 		return bes;
 	}
-
-	private static CascadeRegime? ParseCascadeRegime(string label) => label.ToUpperInvariant() switch
-	{
-		"BULL TRAP" => CascadeRegime.BullTrap,
-		"BEAR TRAP" => CascadeRegime.BearTrap,
-		"BULL CASCADE" => CascadeRegime.BullCascade,
-		"BEAR CASCADE" => CascadeRegime.BearCascade,
-		"NEUTRAL" => CascadeRegime.Neutral,
-		_ => null
-	};
 
 	private static DateTime? ParseEasternTs(string? ts) =>
 		!string.IsNullOrWhiteSpace(ts) && DateTimeOffset.TryParse(ts, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dto)
