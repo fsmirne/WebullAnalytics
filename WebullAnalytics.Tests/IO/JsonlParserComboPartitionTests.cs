@@ -54,7 +54,7 @@ public class JsonlParserComboPartitionTests : IDisposable
 	}
 
 	[Fact]
-	public void DiagonalVertical_SameSide_SplitByExpiry()
+	public void SameSideTwoExpiryVerticals_SplitByExpiry()
 	{
 		// All calls, two expiries, buy+sell per expiry: the near+far vertical placement shape.
 		WriteOrders(

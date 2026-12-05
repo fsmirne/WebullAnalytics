@@ -133,8 +133,8 @@ internal static class RiskDiagnosticBuilder
 
 		// Residual delta after the earliest short expires: re-evaluate every leg that survives that expiry,
 		// signed by long/short. Summing only long legs (the old behavior) overstated the residual whenever a
-		// SHORT leg also survives — e.g. a DiagonalVertical's far leg is a defined-risk vertical (long + short),
-		// not a naked long, so its true post-short delta nets the short. A surviving short also flips the
+		// SHORT leg also survives — e.g. a far-dated vertical (long + short) that outlives the near short is
+		// defined risk, not a naked long, so its true post-short delta nets the short. A surviving short also flips the
 		// rule's wording from "naked long" to "defined-risk spread".
 		decimal netDeltaPostShort = netDelta;
 		var shortLegSurvivesPostShort = false;
@@ -325,21 +325,14 @@ internal static class RiskDiagnosticBuilder
 			}
 		}
 
-		// Single-sided 2 long + 2 short, all same call/put. Two distinct shapes by expiry:
-		//   • Two expiries, each forming a vertical (one long + one short) → calendar_vertical (shared
-		//     anchor) or diagonal_vertical (offset anchors) — the name comes from the shared taxonomy.
-		//   • One expiry, four distinct strikes, longs at the wings and shorts in the body (or the reverse)
-		//     → condor: same neutral payoff shape as an iron condor, built from a single side.
+		// Single-sided 2 long + 2 short, all same call/put, one expiry, four distinct strikes, longs at the
+		// wings and shorts in the body (or the reverse) → condor: same neutral payoff shape as an iron condor,
+		// built from a single side. Across two expiries the shape has no named structure (unknown).
 		if (longLegs.Count == 2 && shortLegs.Count == 2
 			&& longLegs.Concat(shortLegs).Select(l => l.Parsed.CallPut).Distinct().Count() == 1)
 		{
 			var all = longLegs.Concat(shortLegs).ToList();
-			var dvExpiries = all.Select(l => l.Parsed.ExpiryDate).Distinct().ToList();
-			if (dvExpiries.Count == 2
-				&& dvExpiries.All(e => longLegs.Count(l => l.Parsed.ExpiryDate == e) == 1 && shortLegs.Count(l => l.Parsed.ExpiryDate == e) == 1))
-				return (NameFromCounts(longLegs, shortLegs), "neutral");
-
-			if (dvExpiries.Count == 1 && all.Select(l => l.Parsed.Strike).Distinct().Count() == 4)
+			if (all.Select(l => l.Parsed.ExpiryDate).Distinct().Count() == 1 && all.Select(l => l.Parsed.Strike).Distinct().Count() == 4)
 			{
 				var sorted = all.Select(l => l.Parsed.Strike).OrderBy(s => s).ToList();
 				var longSet = longLegs.Select(l => l.Parsed.Strike).ToHashSet();
@@ -367,7 +360,7 @@ internal static class RiskDiagnosticBuilder
 		return PascalToSnake(ParsingHelpers.ClassifyStrategyKind(all.Count, distinctExpiries, distinctStrikes, distinctCallPut));
 	}
 
-	/// <summary>"IronButterfly" → "iron_butterfly", "CalendarVertical" → "calendar_vertical".</summary>
+	/// <summary>"IronButterfly" → "iron_butterfly", "DoubleCalendar" → "double_calendar".</summary>
 	private static string PascalToSnake(string s) =>
 		string.Concat(s.Select((c, i) => i > 0 && char.IsUpper(c) ? "_" + char.ToLowerInvariant(c) : char.ToLowerInvariant(c).ToString()));
 

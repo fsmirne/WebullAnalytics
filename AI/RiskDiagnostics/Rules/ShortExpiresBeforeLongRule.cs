@@ -6,7 +6,8 @@ namespace WebullAnalytics.AI.RiskDiagnostics.Rules;
 /// Informational: after the short expires, the user is left with the longer-dated legs, carrying the
 /// residual delta captured in NetDeltaPostShort. Whether that residual is a NAKED long or a DEFINED-RISK
 /// spread depends on whether a short leg also survives (ShortLegSurvivesPostShort) — e.g. a single-leg
-/// LongDiagonal leaves a naked long, but a DiagonalVertical leaves its far vertical (defined risk).</summary>
+/// LongDiagonal leaves a naked long, but a near short vertical against a far long vertical leaves the far
+/// vertical (defined risk).</summary>
 internal sealed class ShortExpiresBeforeLongRule : IRiskRule
 {
 	public string Id => "short_expires_before_long";

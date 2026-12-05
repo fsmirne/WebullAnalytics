@@ -23,7 +23,7 @@ public class OpenCandidateEvaluatorNoStructuresTests
 		var opener = new OpenerConfig();
 		var st = opener.Structures;
 		st.LongCalendar.Enabled = st.DoubleCalendar.Enabled = st.LongDiagonal.Enabled = st.DoubleDiagonal.Enabled = st.IronButterfly.Enabled = st.IronCondor.Enabled = st.Condor.Enabled = false;
-		st.ShortVertical.Enabled = st.LongCallPut.Enabled = st.LongVertical.Enabled = st.DiagonalVertical.Enabled = st.CalendarVertical.Enabled = st.GravityFly.Enabled = false;
+		st.ShortVertical.Enabled = st.LongCallPut.Enabled = st.LongVertical.Enabled = st.GravityFly.Enabled = false;
 		st.ShortVertical.Enabled = anyStructure;
 		var ai = new AIConfig { Ticker = "SPXW", Indicators = new IndicatorsConfig { IvDefaultPct = 0.18m, StrikeStep = 5m }, Opener = opener, CashReserve = new CashReserveConfig { Mode = "absolute", Value = 0m } };
 		opener.Indicators = ai.Indicators;

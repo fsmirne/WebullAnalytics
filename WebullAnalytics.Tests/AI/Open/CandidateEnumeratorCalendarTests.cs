@@ -19,8 +19,6 @@ public class CandidateEnumeratorCalendarTests
 			ShortVertical = new OpenerShortVerticalConfig { Enabled = false },
 			LongVertical = new OpenerLongVerticalConfig { Enabled = false },
 			LongCallPut = new OpenerLongCallPutConfig { Enabled = false },
-			DiagonalVertical = new OpenerDiagonalVerticalConfig { Enabled = false },
-			CalendarVertical = new OpenerCalendarVerticalConfig { Enabled = false }
 		}
 	};
 

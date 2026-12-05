@@ -783,7 +783,7 @@ internal sealed class AIBacktestSettings : AISingleTickerSubcommandSettings
 	public string? OpensPath { get; set; }
 
 	[CommandOption("--split")]
-	[Description("Book split structures (DoubleCalendar/DoubleDiagonal/DiagonalVertical/CalendarVertical) as their TWO combo orders — independent positions managed against their own debits, exactly how Webull holds them live. Default off books each structure whole, so take-profit/stop-loss see the combined mark. A/B knob for split-half vs whole-structure exit policy; friction and fees are identical across modes.")]
+	[Description("Book split structures (DoubleCalendar/DoubleDiagonal) as their TWO combo orders — independent positions managed against their own debits, exactly how Webull holds them live. Default off books each structure whole, so take-profit/stop-loss see the combined mark. A/B knob for split-half vs whole-structure exit policy; friction and fees are identical across modes.")]
 	public bool Split { get; set; }
 
 	[CommandOption("--oracle")]

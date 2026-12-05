@@ -637,7 +637,7 @@ internal sealed class BacktestRunner
 		{
 			var fills = BuildLegFillsFromProposal(g.Legs, qty);
 			if (fills == null) return false;
-			groupFills.Add((HalfStructureKind(structureKind, fills), fills));
+			groupFills.Add((HalfStructureKind(structureKind), fills));
 		}
 		var opened = false;
 		foreach (var (kind, fills) in groupFills)
@@ -645,20 +645,14 @@ internal sealed class BacktestRunner
 		return opened;
 	}
 
-	/// <summary>Structure kind of ONE combo order of a split structure. Side-split doubles yield the
-	/// single-sided analog (each half is a 2-leg cross-expiry pair). Expiry-split structures
-	/// (DiagonalVertical / CalendarVertical) yield same-expiry verticals whose direction follows the
-	/// half's net fill: net debit = long vertical, net credit = short vertical.</summary>
-	private static OpenStructureKind HalfStructureKind(OpenStructureKind parent, IReadOnlyList<BacktestLegFill> halfFills)
+	/// <summary>Structure kind of ONE combo order of a split structure: each half of a side-split double is
+	/// its single-sided analog (a 2-leg cross-expiry pair).</summary>
+	private static OpenStructureKind HalfStructureKind(OpenStructureKind parent) => parent switch
 	{
-		if (parent == OpenStructureKind.DoubleDiagonal) return OpenStructureKind.LongDiagonal;
-		if (parent == OpenStructureKind.DoubleCalendar) return OpenStructureKind.LongCalendar;
-		var isCall = halfFills.Any(f => ParsingHelpers.ParseOptionSymbol(f.Symbol)?.CallPut == "C");
-		var netPerShare = halfFills.Sum(f => f.Side == Side.Buy ? -f.PricePerShare : f.PricePerShare);
-		return netPerShare < 0m
-			? (isCall ? OpenStructureKind.LongCallVertical : OpenStructureKind.LongPutVertical)
-			: (isCall ? OpenStructureKind.ShortCallVertical : OpenStructureKind.ShortPutVertical);
-	}
+		OpenStructureKind.DoubleDiagonal => OpenStructureKind.LongDiagonal,
+		OpenStructureKind.DoubleCalendar => OpenStructureKind.LongCalendar,
+		_ => throw new InvalidOperationException($"{parent} is not a split structure."),
+	};
 
 	/// <summary>Holds a multi-leg order inside its no-arbitrage range (<see cref="ComboFill.ClampToNoArb"/>) and counts the fills
 	/// that needed it, so the summary shows how much of a result rests on corrected prices.</summary>

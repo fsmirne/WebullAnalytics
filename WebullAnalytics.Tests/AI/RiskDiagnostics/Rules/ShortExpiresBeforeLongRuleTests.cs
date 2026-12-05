@@ -34,7 +34,7 @@ public class ShortExpiresBeforeLongRuleTests
 	[Fact]
 	public void DefinedRiskWordingWhenShortSurvives()
 	{
-		// DiagonalVertical: after the near short vertical expires, the far vertical (long + short) survives —
+		// Near short vertical against a far long vertical: after the near one expires, the far vertical (long + short) survives —
 		// a defined-risk spread, not a naked long.
 		var hit = new ShortExpiresBeforeLongRule().TryEvaluate(RuleTestFacts.Default(
 			shortLegDteMin: 3, longLegDteMax: 30, dteGapDays: 27,

@@ -568,8 +568,6 @@ internal sealed class OpenerStructuresConfig
 	[JsonPropertyName("shortVertical")] public OpenerShortVerticalConfig ShortVertical { get; set; } = new();
 	[JsonPropertyName("longCallPut")] public OpenerLongCallPutConfig LongCallPut { get; set; } = new();
 	[JsonPropertyName("longVertical")] public OpenerLongVerticalConfig LongVertical { get; set; } = new();
-	[JsonPropertyName("diagonalVertical")] public OpenerDiagonalVerticalConfig DiagonalVertical { get; set; } = new();
-	[JsonPropertyName("calendarVertical")] public OpenerCalendarVerticalConfig CalendarVertical { get; set; } = new();
 	[JsonPropertyName("gravityFly")] public OpenerGravityFlyConfig GravityFly { get; set; } = new();
 
 	/// <summary>Every structure config, in one place — the single registry the DTE-range helpers iterate so
@@ -578,14 +576,14 @@ internal sealed class OpenerStructuresConfig
 	public IEnumerable<IOpenerStructure> All() => new IOpenerStructure[]
 	{
 		LongCalendar, DoubleCalendar, LongDiagonal, DoubleDiagonal, IronButterfly, IronCondor,
-		Condor, ShortVertical, LongCallPut, LongVertical, DiagonalVertical, CalendarVertical, GravityFly
+		Condor, ShortVertical, LongCallPut, LongVertical, GravityFly
 	};
 
 	/// <summary>Every one-option-type structure with its JSON key, for validating <c>side</c> in one place.</summary>
 	public IEnumerable<(string Key, ISidedStructure Structure)> Sided() => new (string, ISidedStructure)[]
 	{
 		("longCalendar", LongCalendar), ("longDiagonal", LongDiagonal), ("condor", Condor), ("shortVertical", ShortVertical),
-		("longCallPut", LongCallPut), ("longVertical", LongVertical), ("diagonalVertical", DiagonalVertical), ("calendarVertical", CalendarVertical)
+		("longCallPut", LongCallPut), ("longVertical", LongVertical)
 	};
 
 	/// <summary>The DTE windows the enabled structures price into — one range per single-expiry structure,
@@ -612,12 +610,6 @@ internal sealed class OpenerStructuresConfig
 			deltas.Add(LongDiagonal.ShortDeltaMin);
 			if (LongDiagonal.DeltaMax > 0m) deltas.Add(LongDiagonal.DeltaMin);
 		}
-		if (DiagonalVertical.Enabled)
-		{
-			deltas.Add(DiagonalVertical.ShortDeltaMin);
-			deltas.Add(DiagonalVertical.LongDeltaMin);
-		}
-		if (CalendarVertical.Enabled) deltas.Add(CalendarVertical.DeltaMin);
 		if (LongCallPut.Enabled) deltas.Add(LongCallPut.DeltaMin);
 		return deltas.Count > 0 ? deltas.Where(d => d > 0m && d < 1m).DefaultIfEmpty(0.15m).Min() : 0.15m;
 	}
@@ -634,8 +626,6 @@ internal sealed class OpenerStructuresConfig
 		if (GravityFly.Enabled && GravityFly.WingSteps.Count > 0) steps.Add(GravityFly.WingSteps.Max());
 		if (DoubleCalendar.Enabled && DoubleCalendar.WidthSteps.Count > 0) steps.Add(DoubleCalendar.WidthSteps.Max());
 		if (DoubleDiagonal.Enabled) steps.Add((DoubleDiagonal.WidthSteps.Count > 0 ? DoubleDiagonal.WidthSteps.Max() : 0) + (DoubleDiagonal.LongWingSteps.Count > 0 ? DoubleDiagonal.LongWingSteps.Max() : 0));
-		if (DiagonalVertical.Enabled && DiagonalVertical.WidthSteps.Count > 0) steps.Add(DiagonalVertical.WidthSteps.Max());
-		if (CalendarVertical.Enabled && CalendarVertical.WidthSteps.Count > 0) steps.Add(CalendarVertical.WidthSteps.Max());
 		return steps.Count > 0 ? Math.Max(2, steps.Max()) : 2;
 	}
 
@@ -667,51 +657,10 @@ internal sealed class OpenerStructuresConfig
 	}
 }
 
-/// <summary>Diagonal-from-verticals: a near-dated SHORT vertical (credit) + a far-dated LONG vertical
-/// (debit) on one side. The long-vertical's long leg sits in <see cref="LongDeltaMin"/>–<see cref="LongDeltaMax"/>
-/// (the directional anchor); the short-vertical's short leg sits in <see cref="ShortDeltaMin"/>–<see cref="ShortDeltaMax"/>
-/// (further OTM, theta financing). WidthSteps × strike step sizes the near short vertical; the far long
-/// vertical's protective wing is pinned to the near vertical's protective wing so the far leg hedges the near
-/// vertical's whole loss zone (a diagonal tent, not a zigzag with an unhedged downside cliff). Disabled by default.</summary>
-internal sealed class OpenerDiagonalVerticalConfig : IOpenerStructure, ISidedStructure
-{
-	public IEnumerable<(int Min, int Max)> DteRanges() => new[] { (ShortDteMin, ShortDteMax), (LongDteMin, LongDteMax) };
-	[JsonPropertyName("enabled")] public bool Enabled { get; set; } = false;
-	[JsonPropertyName("shortDteMin")] public int ShortDteMin { get; set; } = 3;
-	[JsonPropertyName("shortDteMax")] public int ShortDteMax { get; set; } = 10;
-	[JsonPropertyName("longDteMin")] public int LongDteMin { get; set; } = 21;
-	[JsonPropertyName("longDteMax")] public int LongDteMax { get; set; } = 45;
-	[JsonPropertyName("longDeltaMin")] public decimal LongDeltaMin { get; set; } = 0.40m;
-	[JsonPropertyName("longDeltaMax")] public decimal LongDeltaMax { get; set; } = 0.55m;
-	[JsonPropertyName("shortDeltaMin")] public decimal ShortDeltaMin { get; set; } = 0.20m;
-	[JsonPropertyName("shortDeltaMax")] public decimal ShortDeltaMax { get; set; } = 0.35m;
-	[JsonPropertyName("widthSteps")] public List<int> WidthSteps { get; set; } = new() { 2, 4 };
-	[JsonPropertyName("side")] public string Side { get; set; } = StructureSide.Both;
-}
-
-/// <summary>Calendar-from-verticals: a near-dated SHORT vertical (credit) + a far-dated LONG vertical
-/// (debit) on one side that SHARE one anchor strike across both expiries (the calendar leg). The anchor
-/// sits in <see cref="DeltaMin"/>–<see cref="DeltaMax"/> (typically near-ATM, where calendar theta/vega is
-/// richest); each vertical's wing is <see cref="WidthSteps"/> × strike step further OTM, the same on both
-/// expiries. Net = long calendar at the anchor capped by a short calendar at the wing. Disabled by default.</summary>
-internal sealed class OpenerCalendarVerticalConfig : IOpenerStructure, ISidedStructure
-{
-	public IEnumerable<(int Min, int Max)> DteRanges() => new[] { (ShortDteMin, ShortDteMax), (LongDteMin, LongDteMax) };
-	[JsonPropertyName("enabled")] public bool Enabled { get; set; } = false;
-	[JsonPropertyName("shortDteMin")] public int ShortDteMin { get; set; } = 3;
-	[JsonPropertyName("shortDteMax")] public int ShortDteMax { get; set; } = 10;
-	[JsonPropertyName("longDteMin")] public int LongDteMin { get; set; } = 21;
-	[JsonPropertyName("longDteMax")] public int LongDteMax { get; set; } = 45;
-	[JsonPropertyName("deltaMin")] public decimal DeltaMin { get; set; } = 0.40m;
-	[JsonPropertyName("deltaMax")] public decimal DeltaMax { get; set; } = 0.55m;
-	[JsonPropertyName("widthSteps")] public List<int> WidthSteps { get; set; } = new() { 2, 4 };
-	[JsonPropertyName("side")] public string Side { get; set; } = StructureSide.Both;
-}
-
 /// <summary>LongCalendar / LongDiagonal config. Strike placement: when <see cref="DeltaMax"/> > 0 strikes
 /// are picked by delta band (the anchor / long-leg lands in <see cref="DeltaMin"/>–<see cref="DeltaMax"/>;
 /// for a diagonal the near short leg is drawn from <see cref="ShortDeltaMin"/>–<see cref="ShortDeltaMax"/>,
-/// further OTM — mirrors DiagonalVertical / CalendarVertical). NOTE: the short band is not the sole source —
+/// further OTM). NOTE: the short band is not the sole source —
 /// <see cref="OpenerConfig.MaxTightGapStrikes"/> also emits shorts adjacent to the long anchor that bypass this
 /// band (so with it > 0 the band is not a hard moneyness bound on the short; set it to 0 for a band-only short).
 /// When DeltaMax is 0 (default) it falls back to the legacy ATM-centered strike grid (diagonal long leg one

@@ -4,8 +4,7 @@ namespace WebullAnalytics.AI.Output;
 
 /// <summary>
 /// Builds the copy-pasteable command lines that reproduce an open proposal: one or two
-/// <c>wa trade place</c> lines (split structures — DiagonalVertical / CalendarVertical /
-/// DoubleCalendar / DoubleDiagonal — emit two, since Webull rejects a single 4-leg cross-expiry
+/// <c>wa trade place</c> lines (split structures — DoubleCalendar / DoubleDiagonal — emit two, since Webull rejects a single 4-leg cross-expiry
 /// ticket) followed by a single <c>wa analyze trade</c> line covering the whole structure, and optionally a <c>wa analyze risk</c>
 /// line for proposals whose panel does not carry the risk diagnostic itself.
 ///

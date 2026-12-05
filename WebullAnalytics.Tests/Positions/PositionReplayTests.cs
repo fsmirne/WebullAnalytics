@@ -150,7 +150,7 @@ public class PositionReplayTests
 	public void Execute_ThreeDiagonalOrdersSharingALongStaySeparate()
 	{
 		// 2026-11-12 regression: `analyze trade` with ';'-separated alternatives sharing the long SPY 759P. The second order
-		// spawned a sibling lineage, but the third touched both and merged everything into one 5-leg "DiagonalVertical".
+		// spawned a sibling lineage, but the third touched both and merged everything into one 5-leg structure.
 		var shortExpiry = new DateTime(2026, 11, 17);
 		var longExpiry = new DateTime(2026, 11, 27);
 		var longSymbol = MatchKeys.OccSymbol("SPY", longExpiry, 759m, "P");

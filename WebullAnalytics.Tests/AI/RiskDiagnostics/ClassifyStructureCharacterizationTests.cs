@@ -55,10 +55,8 @@ public class ClassifyStructureCharacterizationTests
 	[Fact] public void DoubleDiagonal() => Assert.Equal(("double_diagonal", "neutral"), Classify(
 		Opt("P", Far, 47m, true, 2m), Opt("P", Near, 48m, false, 1m), Opt("C", Far, 53m, true, 2m), Opt("C", Near, 52m, false, 1m)));
 
-	// Single-sided 2L2S two-expiry verticals.
-	[Fact] public void CalendarVertical() => Assert.Equal(("calendar_vertical", "neutral"), Classify(
-		Opt("C", Far, 50m, true, 2m), Opt("C", Far, 52m, false, 1m), Opt("C", Near, 50m, false, 1.5m), Opt("C", Near, 52m, true, 0.5m)));
-	[Fact] public void DiagonalVertical() => Assert.Equal(("diagonal_vertical", "neutral"), Classify(
+	// Single-sided 2L2S two-expiry verticals have no named structure.
+	[Fact] public void SingleSidedTwoExpiryVerticalsFallToUnknown() => Assert.Equal(("unknown", "neutral"), Classify(
 		Opt("C", Far, 50m, true, 2m), Opt("C", Far, 52m, false, 1m), Opt("C", Near, 53m, false, 1.5m), Opt("C", Near, 55m, true, 0.5m)));
 
 	// Malformed / degenerate sets fall through to unknown.

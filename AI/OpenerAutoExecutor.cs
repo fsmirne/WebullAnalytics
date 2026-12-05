@@ -153,7 +153,7 @@ internal sealed class OpenerAutoExecutor
 			// closed since, skip. This catches same-proposal-across-ticks, cross-process, cross-restart,
 			// and the "limit placed and filled, now we'd otherwise re-fire" case — while NETTING opens
 			// against same-day closes, so a structure opened and closed today can be deliberately
-			// re-opened (see HasNetOpenMatching). Split structures (DiagonalVertical / DoubleCalendar /
+			// re-opened (see HasNetOpenMatching). Split structures (DoubleCalendar /
 			// DoubleDiagonal) place as two combo orders, so they're "already active" only when BOTH
 			// sub-orders are present — a partial (one leg-set placed, the other not) must fall through
 			// so SubmitOpen can finish the structure.
@@ -201,7 +201,7 @@ internal sealed class OpenerAutoExecutor
 			return new SubmitResult(SubmitOutcome.NotActed);
 		}
 
-		// Webull rejects a single 4-leg cross-expiry ticket, so DiagonalVertical / DoubleCalendar /
+		// Webull rejects a single 4-leg cross-expiry ticket, so DoubleCalendar /
 		// DoubleDiagonal go out as two combo orders (see StructureOrderSplit). They count as ONE trade
 		// against the daily cap: the cap is gated once before this call, and BOTH orders are placed here
 		// within it — so the cap can never let the first fill and then strand the second.
@@ -244,7 +244,7 @@ internal sealed class OpenerAutoExecutor
 
 			var spec = BuildOrderSpec(g.Legs, p.Ticker);
 			var legs = TradeLegParser.Parse(spec.ArgLegs);
-			// Per-ORDER strategy only — NEVER the composite (DiagonalVertical/DoubleCalendar/DoubleDiagonal),
+			// Per-ORDER strategy only — NEVER the composite (DoubleCalendar/DoubleDiagonal),
 			// which the Webull API doesn't accept. The split yields 2-leg verticals/calendars/diagonals that
 			// classify to Webull-known names. If a group can't be classified, skip the whole structure rather
 			// than fall back to the composite kind (which OrderRequestBuilder would reject) — never send the API

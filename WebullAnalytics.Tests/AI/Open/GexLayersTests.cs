@@ -118,8 +118,6 @@ public class GexLayersTests
 		cfg.Structures.ShortVertical.Enabled = false;
 		cfg.Structures.LongCallPut.Enabled = false;
 		cfg.Structures.LongVertical.Enabled = false;
-		cfg.Structures.DiagonalVertical.Enabled = false;
-		cfg.Structures.CalendarVertical.Enabled = false;
 		cfg.Structures.GravityFly.Enabled = true;
 		return cfg;
 	}

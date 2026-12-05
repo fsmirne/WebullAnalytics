@@ -39,37 +39,28 @@ public class CandidateEnumeratorLadderTests
 		return d;
 	}
 
-	private static OpenerConfig DiagVertCfg()
+	/// <summary>Short verticals only: the short leg sits in the delta band near the $1 zone and the wing
+	/// steps out into the $5 zone, so the ladder has to snap the wing to a listed strike.</summary>
+	private static OpenerConfig ShortVerticalCfg()
 	{
 		var cfg = new OpenerConfig { Indicators = new() { IvDefaultPct = 0.2m, StrikeStep = 1.0m } };
-		foreach (var s in new[]
-		{
-			cfg.Structures.LongCalendar, cfg.Structures.LongDiagonal,
-		}) s.Enabled = false;
+		cfg.Structures.LongCalendar.Enabled = false;
+		cfg.Structures.LongDiagonal.Enabled = false;
 		cfg.Structures.DoubleCalendar.Enabled = false;
 		cfg.Structures.DoubleDiagonal.Enabled = false;
 		cfg.Structures.IronButterfly.Enabled = false;
 		cfg.Structures.IronCondor.Enabled = false;
-		cfg.Structures.ShortVertical.Enabled = false;
 		cfg.Structures.LongCallPut.Enabled = false;
 		cfg.Structures.LongVertical.Enabled = false;
-		cfg.Structures.CalendarVertical.Enabled = false;
-		cfg.Structures.DiagonalVertical = new OpenerDiagonalVerticalConfig
-		{
-			Enabled = true,
-			ShortDteMin = 3, ShortDteMax = 10, LongDteMin = 21, LongDteMax = 45,
-			LongDeltaMin = 0.40m, LongDeltaMax = 0.55m,
-			ShortDeltaMin = 0.20m, ShortDeltaMax = 0.35m,
-			WidthSteps = new() { 2, 4 }
-		};
+		cfg.Structures.ShortVertical = new OpenerShortVerticalConfig { Enabled = true, DteMin = 3, DteMax = 10, ShortDeltaMin = 0.20m, ShortDeltaMax = 0.35m, WidthSteps = new() { 2, 4 } };
 		return cfg;
 	}
 
 	[Fact]
-	public void DiagonalVerticalEmitsOnlyListedStrikesWithStrikeStepOne()
+	public void EmitsOnlyListedStrikesWithStrikeStepOne()
 	{
 		var avail = new HashSet<DateTime> { ShortExp, LongExp };
-		var skels = CandidateEnumerator.Enumerate("SPY", spot: 600m, AsOf, DiagVertCfg(), avail, Chain()).ToList();
+		var skels = CandidateEnumerator.Enumerate("SPY", spot: 600m, AsOf, ShortVerticalCfg(), avail, Chain()).ToList();
 
 		Assert.NotEmpty(skels); // the whole point: strikeStep=1 no longer produces zero candidates
 		var legStrikes = skels.SelectMany(s => s.Legs)
@@ -83,41 +74,11 @@ public class CandidateEnumeratorLadderTests
 	}
 
 	[Fact]
-	public void DiagonalVerticalFarWingCoversNearVerticalLossZone()
-	{
-		// The fix: the far long vertical's protective (sold) wing must sit at or beyond (OTM of) the near short
-		// vertical's protective (bought) wing, so the far long leg keeps gaining through the near vertical's whole
-		// loss zone. Otherwise the far vertical caps out above the near short strikes, leaving that max-loss zone
-		// unhedged → the sharp downside cliff / max-loss valley (third breakeven) that made the payoff a zigzag.
-		var avail = new HashSet<DateTime> { ShortExp, LongExp };
-		var skels = CandidateEnumerator.Enumerate("SPY", spot: 600m, AsOf, DiagVertCfg(), avail, Chain())
-			.Where(s => s.StructureKind == OpenStructureKind.DiagonalVertical)
-			.ToList();
-		Assert.NotEmpty(skels);
-
-		foreach (var s in skels)
-		{
-			var legs = s.Legs.Select(l => (l.Action, P: ParsingHelpers.ParseOptionSymbol(l.Symbol)!)).ToList();
-			var side = legs[0].P.CallPut;
-			Assert.All(legs, l => Assert.Equal(side, l.P.CallPut)); // single-sided
-			var dir = side == "C" ? 1 : -1;
-
-			var farExp = legs.Max(l => l.P.ExpiryDate);
-			var nearExp = legs.Min(l => l.P.ExpiryDate);
-			Assert.NotEqual(farExp, nearExp);
-
-			var farSell = legs.Single(l => l.P.ExpiryDate == farExp && l.Action == "sell").P.Strike;
-			var nearBuy = legs.Single(l => l.P.ExpiryDate == nearExp && l.Action == "buy").P.Strike;
-			Assert.True(dir * farSell >= dir * nearBuy, $"far protective wing {farSell} fails to cover near protective wing {nearBuy} (side {side})");
-		}
-	}
-
-	[Fact]
 	public void EmptyChainFallsBackToUniformGrid()
 	{
 		// No quotes → ladder empty → uniform strikeStep grid; still enumerates (preserves test/--theoretical path).
 		var avail = new HashSet<DateTime> { ShortExp, LongExp };
-		var skels = CandidateEnumerator.Enumerate("SPY", spot: 600m, AsOf, DiagVertCfg(), avail, quotes: null).ToList();
+		var skels = CandidateEnumerator.Enumerate("SPY", spot: 600m, AsOf, ShortVerticalCfg(), avail, quotes: null).ToList();
 		Assert.NotEmpty(skels);
 	}
 
@@ -131,8 +92,6 @@ public class CandidateEnumeratorLadderTests
 		cfg.Structures.ShortVertical.Enabled = false;
 		cfg.Structures.LongCallPut.Enabled = false;
 		cfg.Structures.LongVertical.Enabled = false;
-		cfg.Structures.DiagonalVertical.Enabled = false;
-		cfg.Structures.CalendarVertical.Enabled = false;
 		cfg.Structures.LongCalendar = new OpenerCalendarLikeConfig { Enabled = true, ShortDteMin = 1, ShortDteMax = 10, LongDteMin = 20, LongDteMax = 40, DeltaMin = 0.40m, DeltaMax = 0.55m };
 		cfg.Structures.LongDiagonal = new OpenerCalendarLikeConfig { Enabled = true, ShortDteMin = 1, ShortDteMax = 10, LongDteMin = 20, LongDteMax = 40, DeltaMin = 0.40m, DeltaMax = 0.55m, ShortDeltaMin = 0.20m, ShortDeltaMax = 0.35m };
 		return cfg;

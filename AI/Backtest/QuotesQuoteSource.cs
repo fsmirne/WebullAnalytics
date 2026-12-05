@@ -19,7 +19,7 @@ namespace WebullAnalytics.AI.Backtest;
 /// <para>A leg with no quote within the staleness window is OMITTED from the snapshot — the consumer's
 /// missing-quote policy then decides (skip the candidate, widen, etc.). This is the alternate price
 /// foundation for the quotes-only pivot; it is selected behind a flag alongside the trade-bar path and
-/// validated against it (diagvert / SPY-DC) before the trade-bar path is retired.</para>
+/// validated against it (SPY-DC) before the trade-bar path is retired.</para>
 ///
 /// <para>The runner's daily-step intraday-trigger pass and profit projector ask a COUNTERFACTUAL question
 /// (<see cref="GetIntradayQuotesAsync"/>: "reprice these legs as if spot were X") that no historical NBBO

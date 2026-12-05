@@ -63,14 +63,6 @@ internal static class CandidateEnumerator
 		if (cfg.Structures.LongCallPut.Enabled)
 			foreach (var sk in EnumerateLongCallPut(ticker, spot, asOf, cfg, availableExpirations, quotes))
 				yield return sk;
-
-		if (cfg.Structures.DiagonalVertical.Enabled)
-			foreach (var sk in EnumerateDiagonalVerticals(ticker, spot, asOf, cfg, availableExpirations, quotes))
-				yield return sk;
-
-		if (cfg.Structures.CalendarVertical.Enabled)
-			foreach (var sk in EnumerateCalendarVerticals(ticker, spot, asOf, cfg, availableExpirations, quotes))
-				yield return sk;
 	}
 
 	/// <summary>Resolves the implied volatility to use for delta-band filtering on a specific strike.
@@ -141,10 +133,10 @@ internal static class CandidateEnumerator
 
 	private static IEnumerable<CandidateSkeleton> EnumerateCalendarLike(string ticker, decimal spot, DateTime asOf, OpenerConfig cfg, OpenerCalendarLikeConfig sCfg, OpenStructureKind kind, IReadOnlySet<DateTime>? availableExpirations, IReadOnlyDictionary<string, OptionContractQuote>? quotes)
 	{
-		// Bound the expiry cross-product (same cap as DiagonalVertical): on daily-expiry chains (SPXW) the
+		// Bound the expiry cross-product: on daily-expiry chains (SPXW) the
 		// short window holds ~7 expiries and the long window ~20, and the full product × strikes × sides feeds
 		// thousands of candidates per tick into the numerical breakeven scan — the per-minute scoring grinds.
-		// Nearest 2 short × nearest 3 long keeps it tractable and matches the DiagonalVertical breadth.
+		// Nearest 2 short × nearest 3 long keeps it tractable.
 		var shortExps = FilterShortExpiries(WeeklyExpiriesInRange(ticker, availableExpirations, asOf, sCfg.ShortDteMin, sCfg.ShortDteMax), cfg).OrderBy(e => e).Take(2).ToList();
 		var longExps = FilterLongExpiries(MonthlyExpiriesInRange(availableExpirations, asOf, sCfg.LongDteMin, sCfg.LongDteMax), cfg).OrderBy(e => e).Take(3).ToList();
 		if (shortExps.Count == 0 || longExps.Count == 0) yield break;
@@ -165,7 +157,7 @@ internal static class CandidateEnumerator
 					if (useDelta)
 					{
 						// Anchor (calendar shared strike / diagonal long leg) in the delta band on the FAR leg —
-						// the directional anchor, same convention as DiagonalVertical / CalendarVertical.
+						// the directional anchor.
 						var longYears = OpenerExpiryHelpers.TimeToExpiry(ticker, asOf, longExp);
 						var dir = callPut == "C" ? 1 : -1;
 						// Anchors SPAN the whole [DeltaMin, DeltaMax] band (sorted OTM→ITM), not just the midpoint —
@@ -349,10 +341,10 @@ internal static class CandidateEnumerator
 	private static IEnumerable<CandidateSkeleton> EnumerateDoubleCalendars(string ticker, decimal spot, DateTime asOf, OpenerConfig cfg, IReadOnlySet<DateTime>? availableExpirations, IReadOnlyDictionary<string, OptionContractQuote>? quotes)
 	{
 		var sCfg = cfg.Structures.DoubleCalendar;
-		// Bound the expiry cross-product (same cap as DiagonalVertical): on daily-expiry chains (SPXW) the
+		// Bound the expiry cross-product: on daily-expiry chains (SPXW) the
 		// short window holds ~7 expiries and the long window ~20, and the full product × strikes × sides feeds
 		// thousands of candidates per tick into the numerical breakeven scan — the per-minute scoring grinds.
-		// Nearest 2 short × nearest 3 long keeps it tractable and matches the DiagonalVertical breadth.
+		// Nearest 2 short × nearest 3 long keeps it tractable.
 		var shortExps = FilterShortExpiries(WeeklyExpiriesInRange(ticker, availableExpirations, asOf, sCfg.ShortDteMin, sCfg.ShortDteMax), cfg).OrderBy(e => e).Take(2).ToList();
 		var longExps = FilterLongExpiries(MonthlyExpiriesInRange(availableExpirations, asOf, sCfg.LongDteMin, sCfg.LongDteMax), cfg).OrderBy(e => e).Take(3).ToList();
 		if (shortExps.Count == 0 || longExps.Count == 0) yield break;
@@ -395,10 +387,10 @@ internal static class CandidateEnumerator
 	private static IEnumerable<CandidateSkeleton> EnumerateDoubleDiagonals(string ticker, decimal spot, DateTime asOf, OpenerConfig cfg, IReadOnlySet<DateTime>? availableExpirations, IReadOnlyDictionary<string, OptionContractQuote>? quotes)
 	{
 		var sCfg = cfg.Structures.DoubleDiagonal;
-		// Bound the expiry cross-product (same cap as DiagonalVertical): on daily-expiry chains (SPXW) the
+		// Bound the expiry cross-product: on daily-expiry chains (SPXW) the
 		// short window holds ~7 expiries and the long window ~20, and the full product × strikes × sides feeds
 		// thousands of candidates per tick into the numerical breakeven scan — the per-minute scoring grinds.
-		// Nearest 2 short × nearest 3 long keeps it tractable and matches the DiagonalVertical breadth.
+		// Nearest 2 short × nearest 3 long keeps it tractable.
 		var shortExps = FilterShortExpiries(WeeklyExpiriesInRange(ticker, availableExpirations, asOf, sCfg.ShortDteMin, sCfg.ShortDteMax), cfg).OrderBy(e => e).Take(2).ToList();
 		var longExps = FilterLongExpiries(MonthlyExpiriesInRange(availableExpirations, asOf, sCfg.LongDteMin, sCfg.LongDteMax), cfg).OrderBy(e => e).Take(3).ToList();
 		if (shortExps.Count == 0 || longExps.Count == 0) yield break;
@@ -439,169 +431,6 @@ internal static class CandidateEnumerator
 			new ProposalLeg("buy", longCall, 1)
 		};
 		return new CandidateSkeleton(ticker, OpenStructureKind.DoubleDiagonal, legs, TargetExpiry: shortExp);
-	}
-
-	/// <summary>Diagonal-from-verticals: a far-dated LONG vertical (debit, long leg in the LongDelta band —
-	/// the directional anchor) + a near-dated SHORT vertical (credit, short leg in the ShortDelta band,
-	/// further OTM — theta financing), all on one side. Enumerated for both calls (bullish) and puts
-	/// (bearish). Every leg is bounded, so nothing is naked. TargetExpiry is the near (short) expiry — the
-	/// structure's first decision point, where the short vertical settles and the long vertical carries on.
-	/// WidthSteps sizes the near short vertical; the far long vertical's protective wing is pinned to the near
-	/// vertical's protective wing (<see cref="SharedProtectiveWing"/>) so the far leg hedges the near vertical's
-	/// entire loss zone and the payoff is a diagonal tent, not a zigzag with an unhedged downside cliff.</summary>
-	private static IEnumerable<CandidateSkeleton> EnumerateDiagonalVerticals(string ticker, decimal spot, DateTime asOf, OpenerConfig cfg, IReadOnlySet<DateTime>? availableExpirations, IReadOnlyDictionary<string, OptionContractQuote>? quotes)
-	{
-		var sCfg = cfg.Structures.DiagonalVertical;
-		// Bound the expiry cross-product: a diagonal uses the nearest short expiry and a small set of long
-		// expiries, not every pair. Without this the candidate count explodes on daily-expiry chains (SPXW)
-		// and the per-minute scoring grinds. Nearest 2 short × nearest 3 long keeps it tractable.
-		var shortExps = FilterShortExpiries(WeeklyExpiriesInRange(ticker, availableExpirations, asOf, sCfg.ShortDteMin, sCfg.ShortDteMax), cfg).OrderBy(e => e).Take(2).ToList();
-		var longExps = FilterLongExpiries(WeeklyExpiriesInRange(ticker, availableExpirations, asOf, sCfg.LongDteMin, sCfg.LongDteMax), cfg).OrderBy(e => e).Take(3).ToList();
-		if (shortExps.Count == 0 || longExps.Count == 0) yield break;
-
-		var defaultIv = cfg.Indicators.IvDefaultPct;
-		var step = FallbackStep(spot);
-
-		foreach (var side in StructureSide.Types(sCfg.Side))
-			foreach (var shortExp in shortExps)
-				foreach (var longExp in longExps)
-				{
-					if (longExp <= shortExp) continue;
-					var longYears = OpenerExpiryHelpers.TimeToExpiry(ticker, asOf, longExp);
-					var shortYears = OpenerExpiryHelpers.TimeToExpiry(ticker, asOf, shortExp);
-
-					// Per-expiry ladders: the back-month grid is coarser than the front week on SPX-family
-					// chains, so the long and short legs each snap to their own expiry's listed strikes and
-					// widths count strikes along that ladder.
-					var longLadder = StrikeLadder.Build(ticker, longExp, side, quotes);
-					var shortLadder = StrikeLadder.Build(ticker, shortExp, side, quotes);
-					var longGrid = StrikesInDeltaBand(spot, step, longLadder, longYears, defaultIv, sCfg.LongDeltaMin, sCfg.LongDeltaMax, side);
-					var shortGrid = StrikesInDeltaBand(spot, step, shortLadder, shortYears, defaultIv, sCfg.ShortDeltaMin, sCfg.ShortDeltaMax, side);
-
-					// Far long-vertical anchor: the long leg, directional, in the LongDelta band at the far expiry.
-					// Spans the whole band (not just its midpoint) so ITM/ATM/OTM anchors are all distinct
-					// candidates the scorer can choose between — same convention as EnumerateCalendarLike.
-					var longAnchors = SpanEvenly(longGrid
-						.Select(k => (k, d: Math.Abs(OptionMath.Delta(spot, k, longYears, OptionMath.RiskFreeRate, ResolveIv(ticker, longExp, k, side, quotes, defaultIv), side))))
-						.Where(x => x.d >= sCfg.LongDeltaMin && x.d <= sCfg.LongDeltaMax)
-						.OrderBy(x => x.d).Select(x => x.k).ToList(), cfg.MaxLongAnchors);
-					// Near short-vertical anchor: the short leg, further OTM, in the ShortDelta band at the near expiry.
-					var shortAnchors = SpanEvenly(shortGrid
-						.Select(k => (k, d: Math.Abs(OptionMath.Delta(spot, k, shortYears, OptionMath.RiskFreeRate, ResolveIv(ticker, shortExp, k, side, quotes, defaultIv), side))))
-						.Where(x => x.d >= sCfg.ShortDeltaMin && x.d <= sCfg.ShortDeltaMax)
-						.OrderBy(x => x.d).Select(x => x.k).ToList(), cfg.MaxShortAnchors);
-
-					var dir = side == "C" ? 1 : -1;
-					foreach (var longStrike in longAnchors)
-						foreach (var shortStrike in shortAnchors)
-						{
-							// Directional consistency: short leg further OTM than the long anchor (calls: higher; puts: lower).
-							if (side == "C" && shortStrike <= longStrike) continue;
-							if (side == "P" && shortStrike >= longStrike) continue;
-
-							foreach (var w in sCfg.WidthSteps.Distinct().OrderBy(x => x))
-							{
-								// Near short vertical (theta financing): WidthSteps strikes further OTM from the short anchor.
-								if (WingStrike(shortStrike, w, dir, step, shortLadder) is not { } shortWing || shortWing <= 0m) continue;
-								// Far long vertical's protective wing is PINNED to the near vertical's protective wing (snapped
-								// onto the far ladder), not sized independently by WidthSteps. This keeps the far long leg
-								// gaining through the near short vertical's whole loss zone: with an independent narrow far wing
-								// the far vertical caps out ABOVE the near short strikes, leaving that max-loss zone unhedged and
-								// producing a sharp downside cliff / max-loss valley (a third breakeven, a zigzag P&L) instead of
-								// a true diagonal's tent. Sharing the protective strike makes the downside monotonic.
-								if (SharedProtectiveWing(shortWing, dir, longLadder) is not { } longWing || longWing <= 0m) continue;
-								// Far wing must stay strictly OTM of the far anchor, else it isn't a valid long vertical.
-								if (dir * longWing <= dir * longStrike) continue;
-								yield return BuildDiagonalVertical(ticker, side, shortExp, longExp, shortStrike, shortWing, longStrike, longWing);
-							}
-						}
-				}
-	}
-
-	private static CandidateSkeleton BuildDiagonalVertical(string ticker, string side, DateTime shortExp, DateTime longExp, decimal shortStrike, decimal shortWingStrike, decimal longStrike, decimal longWingStrike)
-		=> BuildTwoVerticalStructure(ticker, OpenStructureKind.DiagonalVertical, side, shortExp, longExp, shortStrike, shortWingStrike, longStrike, longWingStrike);
-
-	/// <summary>The far long vertical's protective wing for a diagonal-vertical: the near vertical's protective
-	/// wing <paramref name="nearWing"/> snapped onto the far expiry's ladder, nudged one strike further OTM if the
-	/// snap landed short of it. Pinning the far wing to the near wing (rather than offsetting it independently by
-	/// WidthSteps) makes the far long leg's gaining range cover the near short vertical's whole loss zone, so the
-	/// payoff is a diagonal tent rather than a zigzag with an unhedged downside cliff. On a uniform grid (no
-	/// chain) the two ladders coincide, so the near wing strike is used directly.</summary>
-	private static decimal? SharedProtectiveWing(decimal nearWing, int dir, StrikeLadder longLadder)
-	{
-		if (!longLadder.ChainPresent) return nearWing;
-		if (longLadder.Offset(nearWing, 0) is not { } snapped || snapped <= 0m) return null;
-		// snapped at/beyond (OTM of) the near wing already covers the loss zone; if the coarser far ladder
-		// snapped it to the in-side of the near wing, step one strike further OTM so coverage isn't lost.
-		return dir * snapped >= dir * nearWing ? snapped : longLadder.Offset(snapped, dir);
-	}
-
-	/// <summary>Builds the shared "two defined-risk verticals on one side" leg set used by both
-	/// DiagonalVertical (different anchor strikes per expiry) and CalendarVertical (same anchor strike
-	/// across expiries). Far long vertical (debit) + near short vertical (credit); TargetExpiry is the near
-	/// (short) expiry — the structure's first decision point. The geometry distinction is the caller's: the
-	/// kind is passed in, and classifiers recover it from the strike count.</summary>
-	private static CandidateSkeleton BuildTwoVerticalStructure(string ticker, OpenStructureKind kind, string side, DateTime shortExp, DateTime longExp, decimal shortStrike, decimal shortWingStrike, decimal longStrike, decimal longWingStrike)
-	{
-		var legs = new[]
-		{
-			// Far long vertical (debit): buy the anchor, sell the wing further OTM.
-			new ProposalLeg("buy", MatchKeys.OccSymbol(ticker, longExp, longStrike, side), 1),
-			new ProposalLeg("sell", MatchKeys.OccSymbol(ticker, longExp, longWingStrike, side), 1),
-			// Near short vertical (credit): sell the anchor, buy the wing further OTM.
-			new ProposalLeg("sell", MatchKeys.OccSymbol(ticker, shortExp, shortStrike, side), 1),
-			new ProposalLeg("buy", MatchKeys.OccSymbol(ticker, shortExp, shortWingStrike, side), 1)
-		};
-		return new CandidateSkeleton(ticker, kind, legs, TargetExpiry: shortExp);
-	}
-
-	/// <summary>Calendar-from-verticals: a far-dated LONG vertical (debit) + a near-dated SHORT vertical
-	/// (credit) on one side that SHARE one anchor strike (and one wing) across both expiries. Identical to
-	/// <see cref="EnumerateDiagonalVerticals"/> except the near and far verticals use the SAME strikes — a
-	/// calendar rather than a diagonal. Enumerated for both calls and puts. Every leg is bounded.</summary>
-	private static IEnumerable<CandidateSkeleton> EnumerateCalendarVerticals(string ticker, decimal spot, DateTime asOf, OpenerConfig cfg, IReadOnlySet<DateTime>? availableExpirations, IReadOnlyDictionary<string, OptionContractQuote>? quotes)
-	{
-		var sCfg = cfg.Structures.CalendarVertical;
-		var shortExps = FilterShortExpiries(WeeklyExpiriesInRange(ticker, availableExpirations, asOf, sCfg.ShortDteMin, sCfg.ShortDteMax), cfg).OrderBy(e => e).Take(2).ToList();
-		var longExps = FilterLongExpiries(WeeklyExpiriesInRange(ticker, availableExpirations, asOf, sCfg.LongDteMin, sCfg.LongDteMax), cfg).OrderBy(e => e).Take(3).ToList();
-		if (shortExps.Count == 0 || longExps.Count == 0) yield break;
-
-		var defaultIv = cfg.Indicators.IvDefaultPct;
-		var step = FallbackStep(spot);
-
-		foreach (var side in StructureSide.Types(sCfg.Side))
-			foreach (var shortExp in shortExps)
-				foreach (var longExp in longExps)
-				{
-					if (longExp <= shortExp) continue;
-					var longYears = OpenerExpiryHelpers.TimeToExpiry(ticker, asOf, longExp);
-					// A calendar shares one anchor strike AND one wing across both expiries, so both must be
-					// listed in BOTH expiries' ladders. Anchor candidates come from the long ladder ∩ short
-					// ladder (intersection); the wing is offset along the long ladder and re-checked on the
-					// short ladder. Empty ladders → uniform step grid (tests / --theoretical).
-					var longLadder = StrikeLadder.Build(ticker, longExp, side, quotes);
-					var shortLadder = StrikeLadder.Build(ticker, shortExp, side, quotes);
-					var longGrid = StrikesInDeltaBand(spot, step, longLadder, longYears, defaultIv, sCfg.DeltaMin, sCfg.DeltaMax, side);
-					// Single shared anchor: the calendar strike, picked in the delta band on the far (long) leg —
-					// the directional anchor, same convention as the diagonal-vertical's long anchor. Spans the
-					// whole band rather than clustering at its midpoint (same reasoning as EnumerateCalendarLike).
-					var anchors = SpanEvenly(longGrid
-						.Select(k => (k, d: Math.Abs(OptionMath.Delta(spot, k, longYears, OptionMath.RiskFreeRate, ResolveIv(ticker, longExp, k, side, quotes, defaultIv), side))))
-						.Where(x => x.d >= sCfg.DeltaMin && x.d <= sCfg.DeltaMax)
-						.OrderBy(x => x.d).Select(x => x.k).ToList(), cfg.MaxLongAnchors);
-
-					var dir = side == "C" ? 1 : -1;
-					foreach (var anchor in anchors)
-						foreach (var w in sCfg.WidthSteps.Distinct().OrderBy(x => x))
-						{
-							// Wing must be the SAME listed strike on both expiries. Offset along the long ladder,
-							// then confirm that exact strike is also listed in the short ladder (snap-and-verify).
-							if (WingStrike(anchor, w, dir, step, longLadder) is not { } wing || wing <= 0m) continue;
-							if (shortLadder.ChainPresent && WingStrike(anchor, w, dir, step, shortLadder) != wing) continue;
-							// Same anchor + wing on both expiries → a calendar pair, not a diagonal.
-							yield return BuildTwoVerticalStructure(ticker, OpenStructureKind.CalendarVertical, side, shortExp, longExp, anchor, wing, anchor, wing);
-						}
-				}
 	}
 
 	private static IEnumerable<CandidateSkeleton> EnumerateIronButterflies(string ticker, decimal spot, DateTime asOf, OpenerConfig cfg, IReadOnlySet<DateTime>? availableExpirations, IReadOnlyDictionary<string, OptionContractQuote>? quotes)

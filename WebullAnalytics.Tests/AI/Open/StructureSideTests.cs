@@ -24,8 +24,6 @@ public class StructureSideTests
 			ShortVertical = new() { Enabled = false },
 			LongCallPut = new() { Enabled = false },
 			LongVertical = new() { Enabled = false },
-			DiagonalVertical = new() { Enabled = false },
-			CalendarVertical = new() { Enabled = false },
 			GravityFly = new() { Enabled = false },
 		};
 		switch (key)
@@ -36,8 +34,6 @@ public class StructureSideTests
 			case "shortVertical": s.ShortVertical = new() { Enabled = true, Side = side }; break;
 			case "longCallPut": s.LongCallPut = new() { Enabled = true, Side = side }; break;
 			case "longVertical": s.LongVertical = new() { Enabled = true, Side = side, DteMin = 3, DteMax = 10 }; break;
-			case "diagonalVertical": s.DiagonalVertical = new() { Enabled = true, Side = side }; break;
-			case "calendarVertical": s.CalendarVertical = new() { Enabled = true, Side = side }; break;
 			default: throw new ArgumentException(key);
 		}
 		return new OpenerConfig { Indicators = new() { IvDefaultPct = 0.4m, StrikeStep = 1.0m }, Structures = s };

@@ -2,9 +2,8 @@ namespace WebullAnalytics.AI;
 
 /// <summary>
 /// Decides how a proposal's legs map onto broker orders. Most structures place as a single combo;
-/// the three structures Webull won't accept as one 4-leg ticket place as TWO orders:
-///   • DiagonalVertical / CalendarVertical → near vertical + far vertical (grouped by expiry)
-///   • DoubleCalendar / DoubleDiagonal → put side + call side (grouped by call/put)
+/// the structures Webull won't accept as one 4-leg cross-expiry ticket (DoubleCalendar / DoubleDiagonal)
+/// place as TWO orders, the put side and the call side.
 /// Both the proposal display (<see cref="Output.OpenProposalSink"/>) and the auto-executor
 /// (<see cref="OpenerAutoExecutor"/>) split the same way, so a split structure shows and submits
 /// identically — and the executor counts the whole thing as ONE trade against the daily cap so it
@@ -21,13 +20,9 @@ internal static class StructureOrderSplit
 				.Select(l => (Leg: l, Parsed: ParsingHelpers.ParseOptionSymbol(l.Symbol)))
 				.Where(x => x.Parsed != null)
 				.ToList();
-			var groups = StructureKindInfo.SplitsByExpiry(kind)
-				? parsed.GroupBy(x => x.Parsed!.ExpiryDate).OrderBy(g => g.Key)
-					.Select((g, i) => (Label: i == 0 ? "near vertical" : "far vertical", Legs: (IReadOnlyList<ProposalLeg>)g.Select(x => x.Leg).ToList()))
-					.ToList()
-				: parsed.GroupBy(x => x.Parsed!.CallPut, StringComparer.Ordinal).OrderBy(g => g.Key == "P" ? 0 : 1)
-					.Select(g => (Label: g.Key == "P" ? "put side" : "call side", Legs: (IReadOnlyList<ProposalLeg>)g.Select(x => x.Leg).ToList()))
-					.ToList();
+			var groups = parsed.GroupBy(x => x.Parsed!.CallPut, StringComparer.Ordinal).OrderBy(g => g.Key == "P" ? 0 : 1)
+				.Select(g => (Label: g.Key == "P" ? "put side" : "call side", Legs: (IReadOnlyList<ProposalLeg>)g.Select(x => x.Leg).ToList()))
+				.ToList();
 			if (groups.Count == 2 && groups.All(g => g.Legs.Count == 2))
 				return groups;
 		}

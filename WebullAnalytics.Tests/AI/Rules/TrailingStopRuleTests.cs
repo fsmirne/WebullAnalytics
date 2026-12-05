@@ -357,7 +357,7 @@ public class TrailingStopRuleTests
 	{
 		// The opener's own structures — calendars, diagonals, condors, verticals, singles — and the short shapes only a live account holds.
 		Assert.Null(Validate());
-		Assert.Null(Validate("LongCalendar", "LongDiagonal", "DoubleCalendar", "DoubleDiagonal", "IronCondor", "IronButterfly", "DiagonalVertical"));
+		Assert.Null(Validate("LongCalendar", "LongDiagonal", "DoubleCalendar", "DoubleDiagonal", "IronCondor", "IronButterfly", "Condor"));
 		Assert.Null(Validate("ShortCallVertical", "ShortPutVertical", "LongCallVertical", "LongPutVertical", "LongCall", "LongPut"));
 		Assert.Null(Validate("ShortCall", "ShortPut", "ShortCalendar", "ShortDiagonal"));
 		Assert.Null(Validate("longcalendar"));
