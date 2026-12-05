@@ -1072,6 +1072,10 @@ ai config subcommands:
   wa ai config init [<ticker>] [--strategy <tok>] [--structures <list>] [--vendor <vendor>] [--force] [--out <path>]
                            Without <ticker>: emit a complete base config with all rules/structures disabled.
                            With <ticker>: scaffold ai-config.<TICKER>.json + ai-config.<TICKER>.<STRATEGY>.json from the live chain.
+                           --structures takes name or name:side; side (put, call, both; default both) limits a one-option-type
+                           structure (longCalendar, longDiagonal, condor, shortVertical, longVertical, longCallPut, diagonalVertical,
+                           calendarVertical) to that option type, e.g. --structures condor:put,shortVertical:put. The same
+                           opener.structures.<name>.side key can be set by hand in any strategy layer.
   wa ai config format <path>
                            Rewrite an existing JSON config file in house style (tab-indented, LF, one-line structure blocks).
 

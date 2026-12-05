@@ -15,7 +15,7 @@ internal sealed class AIConfigInitSettings : CommandSettings
 	public string Strategy { get; set; } = "IC";
 
 	[CommandOption("--structures <LIST>")]
-	[Description("Ticker mode: comma-separated structures to enable in the strategy layer (longCallPut, longVertical, shortVertical, ironCondor, condor, ironButterfly); every other structure is written disabled. DTE windows snap to listed expiries and widths are sized from the live chain's expected move. Default: ironCondor,ironButterfly,shortVertical.")]
+	[Description("Ticker mode: comma-separated structures to enable in the strategy layer (longCallPut, longVertical, shortVertical, ironCondor, condor, ironButterfly); every other structure is written disabled. A one-option-type structure takes a side as name:side (put, call, both), e.g. condor:put,shortVertical:put; default both. DTE windows snap to listed expiries and widths are sized from the live chain's expected move. Default: ironCondor,ironButterfly,shortVertical.")]
 	public string? Structures { get; set; }
 
 	[CommandOption("--vendor <VENDOR>")]

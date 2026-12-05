@@ -152,7 +152,7 @@ internal static class CandidateEnumerator
 		var step = FallbackStep(spot);
 		var defaultIv = cfg.Indicators.IvDefaultPct;
 		var useDelta = sCfg.DeltaMax > 0m; // delta-band placement vs legacy ATM grid
-		foreach (var callPut in new[] { "C", "P" })
+		foreach (var callPut in StructureSide.Types(sCfg.Side))
 			foreach (var shortExp in shortExps)
 				foreach (var longExp in longExps)
 				{
@@ -462,7 +462,7 @@ internal static class CandidateEnumerator
 		var defaultIv = cfg.Indicators.IvDefaultPct;
 		var step = FallbackStep(spot);
 
-		foreach (var side in new[] { "C", "P" })
+		foreach (var side in StructureSide.Types(sCfg.Side))
 			foreach (var shortExp in shortExps)
 				foreach (var longExp in longExps)
 				{
@@ -569,7 +569,7 @@ internal static class CandidateEnumerator
 		var defaultIv = cfg.Indicators.IvDefaultPct;
 		var step = FallbackStep(spot);
 
-		foreach (var side in new[] { "C", "P" })
+		foreach (var side in StructureSide.Types(sCfg.Side))
 			foreach (var shortExp in shortExps)
 				foreach (var longExp in longExps)
 				{
@@ -763,17 +763,10 @@ internal static class CandidateEnumerator
 
 		var defaultIv = cfg.Indicators.IvDefaultPct;
 		var step = FallbackStep(spot);
-		var sides = sCfg.Side.Trim().ToLowerInvariant() switch
-		{
-			"put" => new[] { "P" },
-			"call" => new[] { "C" },
-			_ => new[] { "P", "C" },
-		};
-
 		foreach (var exp in exps)
 		{
 			var years = OpenerExpiryHelpers.TimeToExpiry(ticker, asOf, exp);
-			foreach (var type in sides)
+			foreach (var type in StructureSide.Types(sCfg.Side))
 			{
 				var ladder = StrikeLadder.Build(ticker, exp, type, quotes);
 				var dir = type == "P" ? -1 : 1;   // body/wings extend away from spot: down for puts, up for calls
@@ -832,28 +825,34 @@ internal static class CandidateEnumerator
 			var callLadder = StrikeLadder.Build(ticker, exp, "C", quotes);
 
 			// Put credit side (bullish): short strike below spot, in the ShortDelta band.
-			foreach (var shortStrike in StrikesInDeltaBand(spot, step, putLadder, years, defaultIv, sCfg.ShortDeltaMin, sCfg.ShortDeltaMax, "P").Where(k => k < spot))
+			if (StructureSide.Includes(sCfg.Side, "P"))
 			{
-				var iv = ResolveIv(ticker, exp, shortStrike, "P", quotes, defaultIv);
-				var delta = Math.Abs(OptionMath.Delta(spot, shortStrike, years, OptionMath.RiskFreeRate, iv, "P"));
-				if (delta < sCfg.ShortDeltaMin || delta > sCfg.ShortDeltaMax) continue;
-				foreach (var widthSteps in sCfg.WidthSteps)
+				foreach (var shortStrike in StrikesInDeltaBand(spot, step, putLadder, years, defaultIv, sCfg.ShortDeltaMin, sCfg.ShortDeltaMax, "P").Where(k => k < spot))
 				{
-					if (WingStrike(shortStrike, widthSteps, -1, step, putLadder) is not { } longStrike || longStrike <= 0m) continue;
-					yield return BuildVertical(ticker, OpenStructureKind.ShortPutVertical, exp, shortStrike, longStrike, "P");
+					var iv = ResolveIv(ticker, exp, shortStrike, "P", quotes, defaultIv);
+					var delta = Math.Abs(OptionMath.Delta(spot, shortStrike, years, OptionMath.RiskFreeRate, iv, "P"));
+					if (delta < sCfg.ShortDeltaMin || delta > sCfg.ShortDeltaMax) continue;
+					foreach (var widthSteps in sCfg.WidthSteps)
+					{
+						if (WingStrike(shortStrike, widthSteps, -1, step, putLadder) is not { } longStrike || longStrike <= 0m) continue;
+						yield return BuildVertical(ticker, OpenStructureKind.ShortPutVertical, exp, shortStrike, longStrike, "P");
+					}
 				}
 			}
 
 			// Call credit side (bearish): short strike above spot, in the ShortDelta band.
-			foreach (var shortStrike in StrikesInDeltaBand(spot, step, callLadder, years, defaultIv, sCfg.ShortDeltaMin, sCfg.ShortDeltaMax, "C").Where(k => k > spot))
+			if (StructureSide.Includes(sCfg.Side, "C"))
 			{
-				var iv = ResolveIv(ticker, exp, shortStrike, "C", quotes, defaultIv);
-				var delta = Math.Abs(OptionMath.Delta(spot, shortStrike, years, OptionMath.RiskFreeRate, iv, "C"));
-				if (delta < sCfg.ShortDeltaMin || delta > sCfg.ShortDeltaMax) continue;
-				foreach (var widthSteps in sCfg.WidthSteps)
+				foreach (var shortStrike in StrikesInDeltaBand(spot, step, callLadder, years, defaultIv, sCfg.ShortDeltaMin, sCfg.ShortDeltaMax, "C").Where(k => k > spot))
 				{
-					if (WingStrike(shortStrike, widthSteps, 1, step, callLadder) is not { } longStrike || longStrike <= 0m) continue;
-					yield return BuildVertical(ticker, OpenStructureKind.ShortCallVertical, exp, shortStrike, longStrike, "C");
+					var iv = ResolveIv(ticker, exp, shortStrike, "C", quotes, defaultIv);
+					var delta = Math.Abs(OptionMath.Delta(spot, shortStrike, years, OptionMath.RiskFreeRate, iv, "C"));
+					if (delta < sCfg.ShortDeltaMin || delta > sCfg.ShortDeltaMax) continue;
+					foreach (var widthSteps in sCfg.WidthSteps)
+					{
+						if (WingStrike(shortStrike, widthSteps, 1, step, callLadder) is not { } longStrike || longStrike <= 0m) continue;
+						yield return BuildVertical(ticker, OpenStructureKind.ShortCallVertical, exp, shortStrike, longStrike, "C");
+					}
 				}
 			}
 		}
@@ -883,28 +882,34 @@ internal static class CandidateEnumerator
 			// Filter long-leg by delta in [longDeltaMin, longDeltaMax]. Iterate strikes both above
 			// and below spot since delta-0.55 can be slightly ITM (strike below spot) and
 			// delta-0.30 can be OTM (strike above).
-			foreach (var longStrike in StrikesInDeltaBand(spot, step, callLadder, years, defaultIv, sCfg.LongDeltaMin, sCfg.LongDeltaMax, "C"))
+			if (StructureSide.Includes(sCfg.Side, "C"))
 			{
-				var iv = ResolveIv(ticker, exp, longStrike, "C", quotes, defaultIv);
-				var longDelta = Math.Abs(OptionMath.Delta(spot, longStrike, years, OptionMath.RiskFreeRate, iv, "C"));
-				if (longDelta < sCfg.LongDeltaMin || longDelta > sCfg.LongDeltaMax) continue;
-				foreach (var widthSteps in sCfg.WidthSteps)
+				foreach (var longStrike in StrikesInDeltaBand(spot, step, callLadder, years, defaultIv, sCfg.LongDeltaMin, sCfg.LongDeltaMax, "C"))
 				{
-					if (WingStrike(longStrike, widthSteps, 1, step, callLadder) is not { } shortStrike || shortStrike <= 0m) continue;
-					yield return BuildVertical(ticker, OpenStructureKind.LongCallVertical, exp, shortStrike, longStrike, "C");
+					var iv = ResolveIv(ticker, exp, longStrike, "C", quotes, defaultIv);
+					var longDelta = Math.Abs(OptionMath.Delta(spot, longStrike, years, OptionMath.RiskFreeRate, iv, "C"));
+					if (longDelta < sCfg.LongDeltaMin || longDelta > sCfg.LongDeltaMax) continue;
+					foreach (var widthSteps in sCfg.WidthSteps)
+					{
+						if (WingStrike(longStrike, widthSteps, 1, step, callLadder) is not { } shortStrike || shortStrike <= 0m) continue;
+						yield return BuildVertical(ticker, OpenStructureKind.LongCallVertical, exp, shortStrike, longStrike, "C");
+					}
 				}
 			}
 
 			// Bear put spread (LongPutVertical): buy a near-ATM put, sell a further-OTM put.
-			foreach (var longStrike in StrikesInDeltaBand(spot, step, putLadder, years, defaultIv, sCfg.LongDeltaMin, sCfg.LongDeltaMax, "P"))
+			if (StructureSide.Includes(sCfg.Side, "P"))
 			{
-				var iv = ResolveIv(ticker, exp, longStrike, "P", quotes, defaultIv);
-				var longDelta = Math.Abs(OptionMath.Delta(spot, longStrike, years, OptionMath.RiskFreeRate, iv, "P"));
-				if (longDelta < sCfg.LongDeltaMin || longDelta > sCfg.LongDeltaMax) continue;
-				foreach (var widthSteps in sCfg.WidthSteps)
+				foreach (var longStrike in StrikesInDeltaBand(spot, step, putLadder, years, defaultIv, sCfg.LongDeltaMin, sCfg.LongDeltaMax, "P"))
 				{
-					if (WingStrike(longStrike, widthSteps, -1, step, putLadder) is not { } shortStrike || shortStrike <= 0m) continue;
-					yield return BuildVertical(ticker, OpenStructureKind.LongPutVertical, exp, shortStrike, longStrike, "P");
+					var iv = ResolveIv(ticker, exp, longStrike, "P", quotes, defaultIv);
+					var longDelta = Math.Abs(OptionMath.Delta(spot, longStrike, years, OptionMath.RiskFreeRate, iv, "P"));
+					if (longDelta < sCfg.LongDeltaMin || longDelta > sCfg.LongDeltaMax) continue;
+					foreach (var widthSteps in sCfg.WidthSteps)
+					{
+						if (WingStrike(longStrike, widthSteps, -1, step, putLadder) is not { } shortStrike || shortStrike <= 0m) continue;
+						yield return BuildVertical(ticker, OpenStructureKind.LongPutVertical, exp, shortStrike, longStrike, "P");
+					}
 				}
 			}
 		}
@@ -938,7 +943,7 @@ internal static class CandidateEnumerator
 		{
 			var years = OpenerExpiryHelpers.TimeToExpiry(ticker, asOf, exp);
 
-			foreach (var callPut in new[] { "C", "P" })
+			foreach (var callPut in StructureSide.Types(sCfg.Side))
 			{
 				var ladder = StrikeLadder.Build(ticker, exp, callPut, quotes);
 				foreach (var strike in StrikesInDeltaBand(spot, step, ladder, years, defaultIv, sCfg.DeltaMin, sCfg.DeltaMax, callPut))

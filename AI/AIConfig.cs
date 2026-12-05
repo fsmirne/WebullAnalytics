@@ -824,7 +824,9 @@ internal static class AIConfigLoader
 			if (w < 1) return $"opener.structures.condor.bodyWidthSteps: each value must be ≥ 1, got {w}";
 		if (cd.ShortDeltaMin <= 0m || cd.ShortDeltaMin >= 1m) return $"opener.structures.condor.shortDeltaMin: must be in (0, 1), got {cd.ShortDeltaMin}";
 		if (cd.ShortDeltaMax <= cd.ShortDeltaMin || cd.ShortDeltaMax >= 1m) return $"opener.structures.condor.shortDeltaMax: must be in (shortDeltaMin, 1), got {cd.ShortDeltaMax}";
-		if (cd.Side is not ("put" or "call" or "both")) return $"opener.structures.condor.side: must be put, call, or both, got '{cd.Side}'";
+
+		foreach (var (key, sided) in op.Structures.Sided())
+			if (!StructureSide.IsValid(sided.Side)) return $"opener.structures.{key}.side: must be {string.Join(", ", StructureSide.Values)}, got '{sided.Side}'";
 
 		var sv = op.Structures.ShortVertical;
 		if (sv.DteMin < 0) return $"opener.structures.shortVertical.dteMin: must be ≥ 0, got {sv.DteMin}";

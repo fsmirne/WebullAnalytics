@@ -529,6 +529,33 @@ internal interface IOpenerStructure
 	IEnumerable<(int Min, int Max)> DteRanges();
 }
 
+/// <summary>A structure whose every candidate is built from one option type (all calls or all puts), so the
+/// enumerator can be limited to one side. <see cref="Side"/> is <c>put</c>, <c>call</c> or <c>both</c>
+/// (default; enumerate each and let scoring choose). Structures that need both types in one candidate
+/// (iron condor/butterfly, gravity fly, double calendar/diagonal) do not implement it.</summary>
+internal interface ISidedStructure
+{
+	string Side { get; }
+}
+
+/// <summary>Maps an <see cref="ISidedStructure.Side"/> value to the option types (<c>"C"</c>/<c>"P"</c>) to enumerate.</summary>
+internal static class StructureSide
+{
+	public const string Put = "put";
+	public const string Call = "call";
+	public const string Both = "both";
+
+	public static readonly string[] Values = { Put, Call, Both };
+
+	public static bool IsValid(string side) => Values.Contains(side);
+
+	/// <summary>True when <paramref name="side"/> enumerates option type <paramref name="callPut"/> ("C" or "P").</summary>
+	public static bool Includes(string side, string callPut) => side == Both || side == (callPut == "P" ? Put : Call);
+
+	/// <summary>The option types <paramref name="side"/> enumerates, calls first.</summary>
+	public static string[] Types(string side) => new[] { "C", "P" }.Where(t => Includes(side, t)).ToArray();
+}
+
 internal sealed class OpenerStructuresConfig
 {
 	[JsonPropertyName("longCalendar")] public OpenerCalendarLikeConfig LongCalendar { get; set; } = new();
@@ -552,6 +579,13 @@ internal sealed class OpenerStructuresConfig
 	{
 		LongCalendar, DoubleCalendar, LongDiagonal, DoubleDiagonal, IronButterfly, IronCondor,
 		Condor, ShortVertical, LongCallPut, LongVertical, DiagonalVertical, CalendarVertical, GravityFly
+	};
+
+	/// <summary>Every one-option-type structure with its JSON key, for validating <c>side</c> in one place.</summary>
+	public IEnumerable<(string Key, ISidedStructure Structure)> Sided() => new (string, ISidedStructure)[]
+	{
+		("longCalendar", LongCalendar), ("longDiagonal", LongDiagonal), ("condor", Condor), ("shortVertical", ShortVertical),
+		("longCallPut", LongCallPut), ("longVertical", LongVertical), ("diagonalVertical", DiagonalVertical), ("calendarVertical", CalendarVertical)
 	};
 
 	/// <summary>The DTE windows the enabled structures price into — one range per single-expiry structure,
@@ -639,7 +673,7 @@ internal sealed class OpenerStructuresConfig
 /// (further OTM, theta financing). WidthSteps × strike step sizes the near short vertical; the far long
 /// vertical's protective wing is pinned to the near vertical's protective wing so the far leg hedges the near
 /// vertical's whole loss zone (a diagonal tent, not a zigzag with an unhedged downside cliff). Disabled by default.</summary>
-internal sealed class OpenerDiagonalVerticalConfig : IOpenerStructure
+internal sealed class OpenerDiagonalVerticalConfig : IOpenerStructure, ISidedStructure
 {
 	public IEnumerable<(int Min, int Max)> DteRanges() => new[] { (ShortDteMin, ShortDteMax), (LongDteMin, LongDteMax) };
 	[JsonPropertyName("enabled")] public bool Enabled { get; set; } = false;
@@ -652,6 +686,7 @@ internal sealed class OpenerDiagonalVerticalConfig : IOpenerStructure
 	[JsonPropertyName("shortDeltaMin")] public decimal ShortDeltaMin { get; set; } = 0.20m;
 	[JsonPropertyName("shortDeltaMax")] public decimal ShortDeltaMax { get; set; } = 0.35m;
 	[JsonPropertyName("widthSteps")] public List<int> WidthSteps { get; set; } = new() { 2, 4 };
+	[JsonPropertyName("side")] public string Side { get; set; } = StructureSide.Both;
 }
 
 /// <summary>Calendar-from-verticals: a near-dated SHORT vertical (credit) + a far-dated LONG vertical
@@ -659,7 +694,7 @@ internal sealed class OpenerDiagonalVerticalConfig : IOpenerStructure
 /// sits in <see cref="DeltaMin"/>–<see cref="DeltaMax"/> (typically near-ATM, where calendar theta/vega is
 /// richest); each vertical's wing is <see cref="WidthSteps"/> × strike step further OTM, the same on both
 /// expiries. Net = long calendar at the anchor capped by a short calendar at the wing. Disabled by default.</summary>
-internal sealed class OpenerCalendarVerticalConfig : IOpenerStructure
+internal sealed class OpenerCalendarVerticalConfig : IOpenerStructure, ISidedStructure
 {
 	public IEnumerable<(int Min, int Max)> DteRanges() => new[] { (ShortDteMin, ShortDteMax), (LongDteMin, LongDteMax) };
 	[JsonPropertyName("enabled")] public bool Enabled { get; set; } = false;
@@ -670,6 +705,7 @@ internal sealed class OpenerCalendarVerticalConfig : IOpenerStructure
 	[JsonPropertyName("deltaMin")] public decimal DeltaMin { get; set; } = 0.40m;
 	[JsonPropertyName("deltaMax")] public decimal DeltaMax { get; set; } = 0.55m;
 	[JsonPropertyName("widthSteps")] public List<int> WidthSteps { get; set; } = new() { 2, 4 };
+	[JsonPropertyName("side")] public string Side { get; set; } = StructureSide.Both;
 }
 
 /// <summary>LongCalendar / LongDiagonal config. Strike placement: when <see cref="DeltaMax"/> > 0 strikes
@@ -680,7 +716,7 @@ internal sealed class OpenerCalendarVerticalConfig : IOpenerStructure
 /// band (so with it > 0 the band is not a hard moneyness bound on the short; set it to 0 for a band-only short).
 /// When DeltaMax is 0 (default) it falls back to the legacy ATM-centered strike grid (diagonal long leg one
 /// strike off the short), preserving prior behavior.</summary>
-internal sealed class OpenerCalendarLikeConfig : IOpenerStructure
+internal sealed class OpenerCalendarLikeConfig : IOpenerStructure, ISidedStructure
 {
 	public IEnumerable<(int Min, int Max)> DteRanges() => new[] { (ShortDteMin, ShortDteMax), (LongDteMin, LongDteMax) };
 	[JsonPropertyName("enabled")] public bool Enabled { get; set; } = true;
@@ -705,6 +741,7 @@ internal sealed class OpenerCalendarLikeConfig : IOpenerStructure
 	/// simulator before trusting backtest results. Couples with <see cref="OpenerConfig.BalanceRrExponent"/>:
 	/// covered-only with exponent 1.0 was the worst cell of the grid (PF 1.19 / 65% DD) — keep 0.0.</summary>
 	[JsonPropertyName("allowInverted")] public bool AllowInverted { get; set; } = false;
+	[JsonPropertyName("side")] public string Side { get; set; } = StructureSide.Both;
 }
 
 internal sealed class OpenerDoubleCalendarConfig : IOpenerStructure
@@ -768,15 +805,12 @@ internal sealed class OpenerIronCondorConfig : IOpenerStructure
 }
 
 /// <summary>Single-sided (all-put OR all-call) LONG condor: buy the two outer-wing strikes, sell the two
-/// inner body strikes — a net DEBIT with the same neutral, two-break-even payoff as an iron condor but
-/// financed as a debit rather than a credit. Strike selection is identical to the iron condor (two body
-/// shorts bracketing spot in the <c>shortDelta</c> band; long wings <c>widthSteps</c> listed strikes
-/// further out); the difference is only that all four legs are one option type. Because a bracketing
-/// same-type condor always has two ITM legs (a put condor's upper strikes, a call condor's lower), fills
-/// are wider and the short ITM leg carries early-assignment risk on American-style equities — the iron
-/// condor is usually the better execution for the same view. <see cref="Side"/> selects the leg type:
-/// <c>put</c>, <c>call</c>, or <c>both</c> (enumerate each and let scoring pick the better-priced side).</summary>
-internal sealed class OpenerCondorConfig : IOpenerStructure
+/// inner body strikes, a net DEBIT with a two-break-even payoff placed to ONE side of spot so all four legs
+/// are OTM. The inner short nearest spot (the anchor) sits in the <c>shortDelta</c> band; the far inner
+/// short is <c>bodyWidthSteps</c> listed strikes further from spot; each long wing is <c>widthSteps</c>
+/// strikes outside its short. Puts below spot = bearish profit zone, calls above = bullish.
+/// <see cref="Side"/> selects the leg type.</summary>
+internal sealed class OpenerCondorConfig : IOpenerStructure, ISidedStructure
 {
 	public IEnumerable<(int Min, int Max)> DteRanges() => new[] { (DteMin, DteMax) };
 	[JsonPropertyName("enabled")] public bool Enabled { get; set; } = false;
@@ -786,10 +820,10 @@ internal sealed class OpenerCondorConfig : IOpenerStructure
 	[JsonPropertyName("bodyWidthSteps")] public List<int> BodyWidthSteps { get; set; } = new() { 1, 2, 3, 4 };
 	[JsonPropertyName("shortDeltaMin")] public decimal ShortDeltaMin { get; set; } = 0.15m;
 	[JsonPropertyName("shortDeltaMax")] public decimal ShortDeltaMax { get; set; } = 0.35m;
-	[JsonPropertyName("side")] public string Side { get; set; } = "both";
+	[JsonPropertyName("side")] public string Side { get; set; } = StructureSide.Both;
 }
 
-internal sealed class OpenerShortVerticalConfig : IOpenerStructure
+internal sealed class OpenerShortVerticalConfig : IOpenerStructure, ISidedStructure
 {
 	public IEnumerable<(int Min, int Max)> DteRanges() => new[] { (DteMin, DteMax) };
 	[JsonPropertyName("enabled")] public bool Enabled { get; set; } = true;
@@ -798,9 +832,10 @@ internal sealed class OpenerShortVerticalConfig : IOpenerStructure
 	[JsonPropertyName("widthSteps")] public List<int> WidthSteps { get; set; } = new() { 1, 2 };
 	[JsonPropertyName("shortDeltaMin")] public decimal ShortDeltaMin { get; set; } = 0.15m;
 	[JsonPropertyName("shortDeltaMax")] public decimal ShortDeltaMax { get; set; } = 0.30m;
+	[JsonPropertyName("side")] public string Side { get; set; } = StructureSide.Both;
 }
 
-internal sealed class OpenerLongCallPutConfig : IOpenerStructure
+internal sealed class OpenerLongCallPutConfig : IOpenerStructure, ISidedStructure
 {
 	public IEnumerable<(int Min, int Max)> DteRanges() => new[] { (DteMin, DteMax) };
 	[JsonPropertyName("enabled")] public bool Enabled { get; set; } = true;
@@ -808,6 +843,7 @@ internal sealed class OpenerLongCallPutConfig : IOpenerStructure
 	[JsonPropertyName("dteMax")] public int DteMax { get; set; } = 60;
 	[JsonPropertyName("deltaMin")] public decimal DeltaMin { get; set; } = 0.30m;
 	[JsonPropertyName("deltaMax")] public decimal DeltaMax { get; set; } = 0.60m;
+	[JsonPropertyName("side")] public string Side { get; set; } = StructureSide.Both;
 }
 
 /// <summary>Long (debit) vertical: long leg near/ATM at <c>longDelta∈[longDeltaMin,longDeltaMax]</c>,
@@ -815,7 +851,7 @@ internal sealed class OpenerLongCallPutConfig : IOpenerStructure
 /// capped downside — pays less than a naked long, gives up extreme tail upside, but has explicit
 /// max-loss = debit-paid bounds. WidthSteps are in strike-grid increments (so width=2 with $5 step
 /// SPX = $10 wide).</summary>
-internal sealed class OpenerLongVerticalConfig : IOpenerStructure
+internal sealed class OpenerLongVerticalConfig : IOpenerStructure, ISidedStructure
 {
 	public IEnumerable<(int Min, int Max)> DteRanges() => new[] { (DteMin, DteMax) };
 	[JsonPropertyName("enabled")] public bool Enabled { get; set; } = false;
@@ -824,6 +860,7 @@ internal sealed class OpenerLongVerticalConfig : IOpenerStructure
 	[JsonPropertyName("widthSteps")] public List<int> WidthSteps { get; set; } = new() { 2, 4, 8 };
 	[JsonPropertyName("longDeltaMin")] public decimal LongDeltaMin { get; set; } = 0.30m;
 	[JsonPropertyName("longDeltaMax")] public decimal LongDeltaMax { get; set; } = 0.55m;
+	[JsonPropertyName("side")] public string Side { get; set; } = StructureSide.Both;
 }
 
 /// <summary>
