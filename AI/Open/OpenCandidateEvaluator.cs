@@ -731,97 +731,111 @@ internal sealed class OpenCandidateEvaluator
 		}
 		LastRegimeComponents = lastRegimeComponents;
 
-		// Risk diagnostic: build one per surviving proposal. Trend fetched once per ticker; sentiment is
-		// market-wide so we reuse the snapshot fetched at the top of Phase C (if any). Still hard-skipped
-		// in backtest — unlike sentiment and events, the trend fetcher has no on-disk cache and pulls
-		// current Yahoo chart state regardless of asOf. There's nothing safe to read, so cacheOnly mode
-		// would just return null on every call. The diagnostic builder treats null trend as "unknown"
-		// so proposals still score and render; the panel just shows fewer fields in backtest output.
-		var trendByTicker = new Dictionary<string, TrendSnapshot?>(StringComparer.OrdinalIgnoreCase);
-		if (!_backtestMode)
-		{
-			foreach (var ticker in output.Select(p => p.Ticker).Distinct(StringComparer.OrdinalIgnoreCase))
-				trendByTicker[ticker] = await TrendFetcher.FetchAsync(ticker, ctx.Now, cancellation);
-		}
-		// The diagnostic panel shows the full SentimentSnapshot (score/rating/Δ1w). We reuse the snapshot
-		// fetched once above rather than gating on the scoring value, so the reading renders regardless
-		// of the sentiment weight (display decoupled from scoring).
-		SentimentSnapshot? diagnosticSentiment = sentimentSnapshot;
-
-		// HV shown in the diagnostic leg-quote line is the underlying's 20-session realized vol — the same
-		// vendor-independent metric `wa analyze` displays, loaded above for the scan's ticker.
-		var annotated = new List<OpenProposal>(output.Count);
-		foreach (var p in output)
-		{
-			var diagLegs = p.Legs.Select(l =>
-			{
-				var parsed = ParsingHelpers.ParseOptionSymbol(l.Symbol);
-				return new DiagnosticLeg(
-					Symbol: l.Symbol,
-					Parsed: parsed!,
-					IsLong: l.Action == "buy",
-					Qty: l.Qty,
-					PricePerShare: l.PricePerShare,
-					CostBasisPerShare: null);
-			}).Where(l => l.Parsed != null).ToList();
-
-			if (diagLegs.Count != p.Legs.Count)
-			{
-				annotated.Add(p);
-				continue;
-			}
-
-			var spotForDiag = bootstrapSpots.TryGetValue(p.Ticker, out var s) ? s : 0m;
-			trendByTicker.TryGetValue(p.Ticker, out var trend);
-			var pTickerEvents = ApplyHistoricalDividend(eventCalendar.Get(p.Ticker), p.Ticker, ctx.Now);
-			var diagnostic = RiskDiagnosticBuilder.Build(
-				legs: diagLegs,
-				spot: spotForDiag,
-				asOf: ctx.Now,
-				ivResolver: sym => mergedQuotes.TryGetValue(sym, out var q) && q.ImpliedVolatility.HasValue && q.ImpliedVolatility.Value > 0m
-					? q.ImpliedVolatility.Value
-					: 0.40m,
-				trend: trend,
-				quotes: mergedQuotes,
-				sentiment: diagnosticSentiment,
-				events: pTickerEvents,
-				isTheoretical: _backtestMode);
-
-			var openerScore = (
-				bias: ctx.TechnicalSignals.TryGetValue(p.Ticker, out var bs) ? (bs?.Score ?? 0m) : 0m,
-				cfg: cfg,
-				structure: p.StructureKind.ToString(),
-				qty: p.Qty,
-				rationale: p.Rationale,
-				creditPerContract: p.DebitOrCreditPerContract,
-				maxProfit: p.MaxProfitPerContract,
-				maxLoss: p.MaxLossPerContract,
-				risk: p.CapitalAtRiskPerContract,
-				pop: p.ProbabilityOfProfit,
-				ev: p.ExpectedValuePerContract,
-				days: p.DaysToTarget,
-				rawScore: p.RawScore,
-				biasScore: p.BiasAdjustedScore,
-				thetaPerDayPerContract: p.ThetaPerDayPerContract,
-				finalScore: p.FinalScore);
-
-			var probe = RiskDiagnosticProbeBuilder.Build(
-				legs: diagLegs,
-				spot: spotForDiag,
-				asOf: ctx.Now,
-				ivResolver: sym => mergedQuotes.TryGetValue(sym, out var q) && q.ImpliedVolatility.HasValue && q.ImpliedVolatility.Value > 0m
-					? q.ImpliedVolatility.Value
-					: 0.40m,
-				quotes: mergedQuotes,
-				opener: openerScore,
-				historicalVolAnnual: historicalVolByTicker.TryGetValue(p.Ticker, out var pHv) ? pHv : (decimal?)null,
-				sentimentScore: sentimentScore,
-				realizedVol: realizedVolByTicker.GetValueOrDefault(p.Ticker));
-
-			annotated.Add(p with { Diagnostic = diagnostic with { Probe = probe } });
-		}
-		return annotated;
+		// Risk diagnostic, one per surviving proposal: the panel each record logs, and the leg quotes it was priced from (which
+		// `wa ai backtest --replay` and `wa ai verify` read back). Sentiment reuses the snapshot fetched for Phase C.
+		if (output.Count == 0) return output;
+		var inputs = new DiagnosticInputs(
+			await FetchTrendAsync(ctx.Now, cancellation),
+			sentimentSnapshot,
+			historicalVolByTicker.TryGetValue(_config.Ticker, out var diagHv) ? diagHv : null,
+			realizedVolByTicker.GetValueOrDefault(_config.Ticker),
+			ApplyHistoricalDividend(eventCalendar.Get(_config.Ticker), _config.Ticker, ctx.Now));
+		var diagSpot = bootstrapSpots.TryGetValue(_config.Ticker, out var s) ? s : 0m;
+		return output.Select(p => Annotate(p, ctx, mergedQuotes, diagSpot, inputs)).ToList();
 	}
+
+	/// <summary>What a proposal's risk diagnostic reads besides its legs and the book: the ticker's trend, the market sentiment, its 20-session
+	/// underlying HV, its realized-vol model and its event calendar.</summary>
+	private sealed record DiagnosticInputs(TrendSnapshot? Trend, SentimentSnapshot? Sentiment, decimal? HistoricalVol, RealizedVolModel? RealizedVol, TickerEvents? Events);
+
+	/// <summary>Attaches the risk diagnostic to proposals priced outside <see cref="EvaluateAsync"/> (the cascade opener's), from the book
+	/// <paramref name="quotes"/> and <paramref name="spot"/> they were priced at, with the inputs loaded the way <see cref="EvaluateAsync"/> loads them.</summary>
+	public async Task<IReadOnlyList<OpenProposal>> AnnotateAsync(IReadOnlyList<OpenProposal> proposals, EvaluationContext ctx, IReadOnlyDictionary<string, OptionContractQuote> quotes, decimal spot, CancellationToken cancellation)
+	{
+		if (proposals.Count == 0) return proposals;
+		var cfg = _config.Opener;
+		var ticker = _config.Ticker;
+		var hv = ctx.HistoricalVolByTicker != null && ctx.HistoricalVolByTicker.TryGetValue(ticker, out var ctxHv)
+			? ctxHv
+			: CandidateScorer.ComputeHistoricalVolatilityAnnualized(await _priceCache.GetRecentClosesAsync(ticker, Math.Max(cfg.VolatilityLookbackDays + 1, 4), ctx.Now, cancellation));
+		var eventCalendar = await EventCalendarLoader.LoadAsync(new[] { ticker }, cfg.Indicators.Events, ctx.Now, cancellation, cacheOnly: _backtestMode);
+		var inputs = new DiagnosticInputs(
+			await FetchTrendAsync(ctx.Now, cancellation),
+			await FearGreedClient.FetchAsync(ctx.Now, cancellation, cacheOnly: _backtestMode),
+			hv is > 0m ? hv : null,
+			await RealizedVolModel.LoadAsync(_priceCache, ticker, ctx.Now, cfg.ImpliedVolForecast, cancellation),
+			ApplyHistoricalDividend(eventCalendar.Get(ticker), ticker, ctx.Now));
+		return proposals.Select(p => Annotate(p, ctx, quotes, spot, inputs)).ToList();
+	}
+
+	/// <summary>The ticker's trend for the diagnostic panel. Skipped in backtest: the fetcher has no on-disk cache and pulls current Yahoo chart
+	/// state regardless of asOf, so there is nothing lookahead-safe to read; the diagnostic treats a null trend as unknown.</summary>
+	private Task<TrendSnapshot?> FetchTrendAsync(DateTime asOf, CancellationToken cancellation) =>
+		_backtestMode ? Task.FromResult<TrendSnapshot?>(null) : TrendFetcher.FetchAsync(_config.Ticker, asOf, cancellation);
+
+	/// <summary><paramref name="p"/> with its risk diagnostic and probe, priced from <paramref name="quotes"/> at <paramref name="spot"/>; unchanged when a
+	/// leg symbol does not parse. A leg's IV is the book's, else 40%.</summary>
+	private OpenProposal Annotate(OpenProposal p, EvaluationContext ctx, IReadOnlyDictionary<string, OptionContractQuote> quotes, decimal spot, DiagnosticInputs inputs)
+	{
+		var diagLegs = p.Legs.Select(l =>
+		{
+			var parsed = ParsingHelpers.ParseOptionSymbol(l.Symbol);
+			return new DiagnosticLeg(
+				Symbol: l.Symbol,
+				Parsed: parsed!,
+				IsLong: l.Action == "buy",
+				Qty: l.Qty,
+				PricePerShare: l.PricePerShare,
+				CostBasisPerShare: null);
+		}).Where(l => l.Parsed != null).ToList();
+		if (diagLegs.Count != p.Legs.Count) return p;
+
+		var diagnostic = RiskDiagnosticBuilder.Build(
+			legs: diagLegs,
+			spot: spot,
+			asOf: ctx.Now,
+			ivResolver: sym => DiagnosticIv(quotes, sym),
+			trend: inputs.Trend,
+			quotes: quotes,
+			sentiment: inputs.Sentiment,
+			events: inputs.Events,
+			isTheoretical: _backtestMode);
+
+		var openerScore = (
+			bias: ctx.TechnicalSignals.TryGetValue(p.Ticker, out var bs) ? (bs?.Score ?? 0m) : 0m,
+			cfg: _config.Opener,
+			structure: p.StructureKind.ToString(),
+			qty: p.Qty,
+			rationale: p.Rationale,
+			creditPerContract: p.DebitOrCreditPerContract,
+			maxProfit: p.MaxProfitPerContract,
+			maxLoss: p.MaxLossPerContract,
+			risk: p.CapitalAtRiskPerContract,
+			pop: p.ProbabilityOfProfit,
+			ev: p.ExpectedValuePerContract,
+			days: p.DaysToTarget,
+			rawScore: p.RawScore,
+			biasScore: p.BiasAdjustedScore,
+			thetaPerDayPerContract: p.ThetaPerDayPerContract,
+			finalScore: p.FinalScore);
+
+		var probe = RiskDiagnosticProbeBuilder.Build(
+			legs: diagLegs,
+			spot: spot,
+			asOf: ctx.Now,
+			ivResolver: sym => DiagnosticIv(quotes, sym),
+			quotes: quotes,
+			opener: openerScore,
+			historicalVolAnnual: inputs.HistoricalVol,
+			sentimentScore: inputs.Sentiment?.Score,
+			realizedVol: inputs.RealizedVol);
+
+		return p with { Diagnostic = diagnostic with { Probe = probe } };
+	}
+
+	/// <summary>A leg's IV for the diagnostic: the book's, else 40%.</summary>
+	private static decimal DiagnosticIv(IReadOnlyDictionary<string, OptionContractQuote> quotes, string symbol) =>
+		quotes.TryGetValue(symbol, out var q) && q.ImpliedVolatility is > 0m ? q.ImpliedVolatility.Value : 0.40m;
 
 	/// <summary>Marks a scored candidate the event veto would have dropped (`--all` only) with the reason; display-only unless `--submit-override` made it placeable.</summary>
 	private OpenProposal? TagEventVeto(OpenProposal? p, string? veto) => p != null && veto != null ? p with { EventVetoReason = veto, Informational = p.Informational || !_placeEventVetoed } : p;

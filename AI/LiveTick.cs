@@ -193,6 +193,9 @@ internal static class LiveTick
 			// Cascade trades are signal-driven and enter once, at a setup's first confirmation: outside the entry window the regime is
 			// read and its panel shown, but no confirmation is recorded, so the first confirmation inside the window is the one that trades.
 			var cascadeResults = deps.CascadeOpener != null ? await deps.CascadeOpener.EvaluateAsync(ctx, cancellation, entryWindowOpen: !deps.OutsideEntryWindow) : Array.Empty<OpenProposal>();
+			// The record carries the diagnostic, with the leg quotes the trade was priced from (the reading's chain), like every scored open:
+			// `wa ai backtest --replay` and `wa ai verify` price a recorded pick from them.
+			if (cascadeResults.Count > 0) cascadeResults = await deps.OpenEvaluator.AnnotateAsync(cascadeResults, ctx, deps.CascadeOpener!.LastQuotes, deps.CascadeOpener.LastSpot ?? 0m, cancellation);
 			if (cascadeResults.Count > 0) openResults = openResults.Concat(cascadeResults).ToList();
 			openCount = openResults.Count;
 			// LIVE quote-integrity guard: warn loudly on a stale feed or torn NBBO (the 07-13 SPY case: long
