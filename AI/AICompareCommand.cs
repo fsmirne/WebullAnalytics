@@ -6,7 +6,7 @@ using WebullAnalytics.AI.Backtest;
 
 namespace WebullAnalytics.AI;
 
-internal sealed class AIPerformanceSettings : AISingleTickerSubcommandSettings
+internal sealed class AICompareSettings : AISingleTickerSubcommandSettings
 {
 	[CommandOption("--since <DATE>")]
 	[Description("Start date YYYY-MM-DD. Default: the first day the proposal log has a live pick. A start before that day moves to it, since the live path has nothing to trade until then.")]
@@ -52,7 +52,7 @@ internal sealed class AIPerformanceSettings : AISingleTickerSubcommandSettings
 }
 
 /// <summary>
-/// <c>wa ai performance</c> — live vs backtest PERFORMANCE: what the live opener's picks earned against what the backtest's own picks earned,
+/// <c>wa ai compare</c> — live vs backtest compare: what the live opener's picks earned against what the backtest's own picks earned,
 /// from the same starting cash, through the same engine, quotes, sizing rule and exit rules. Two runs over one window:
 /// <list type="bullet">
 /// <item>Live path: each day's live pick from the proposal log, booked at the time live picked it and its live submit price
@@ -63,19 +63,19 @@ internal sealed class AIPerformanceSettings : AISingleTickerSubcommandSettings
 /// </list>
 /// Whether the two paths picked the same trade at the same moment is <c>wa ai verify</c>'s question. Scored strategies only.
 /// </summary>
-internal sealed class AIPerformanceCommand : AsyncCommand<AIPerformanceSettings>
+internal sealed class AICompareCommand : AsyncCommand<AICompareSettings>
 {
-	protected override async Task<int> ExecuteAsync(CommandContext context, AIPerformanceSettings settings, CancellationToken cancellation)
-		=> await AITextOutput.RunAsync(settings, "AIPerformance", () => RunAsync(settings, cancellation));
+	protected override async Task<int> ExecuteAsync(CommandContext context, AICompareSettings settings, CancellationToken cancellation)
+		=> await AITextOutput.RunAsync(settings, "AICompare", () => RunAsync(settings, cancellation));
 
-	private static async Task<int> RunAsync(AIPerformanceSettings settings, CancellationToken cancellation)
+	private static async Task<int> RunAsync(AICompareSettings settings, CancellationToken cancellation)
 	{
 		var config = AIContext.ResolveConfig(settings);
 		if (config == null) return 1;
 		config.Ticker = settings.Ticker.ToUpperInvariant();
 		if (config.Opener.Cascade.Enabled)
 		{
-			Console.Error.WriteLine("Error: wa ai performance supports scored strategies only; cascade strategies are not replayed from the proposal log yet.");
+			Console.Error.WriteLine("Error: wa ai compare supports scored strategies only; cascade strategies are not replayed from the proposal log yet.");
 			return 1;
 		}
 
@@ -103,7 +103,7 @@ internal sealed class AIPerformanceCommand : AsyncCommand<AIPerformanceSettings>
 		if (env == null) return 1;
 		var feePerContract = settings.FeePerContract ?? SimulatedBook.DefaultFeePerContractFor(config.Ticker);
 		var sizing = settings.Lots.HasValue ? $"[yellow]FIXED {settings.Lots} lot(s) — no compounding[/]" : $"start ${settings.StartingCash:N0} each, sized from each path's equity";
-		AnsiConsole.MarkupLine($"[bold]Performance:[/] {Markup.Escape(config.Ticker)}.{Markup.Escape(config.Strategy)} {since:yyyy-MM-dd} → {until:yyyy-MM-dd} | {sizing} | fee ${feePerContract}/contract | fills={Output.SuggestionPricing.Normalize(settings.Pricing)}");
+		AnsiConsole.MarkupLine($"[bold]Compare:[/] {Markup.Escape(config.Ticker)}.{Markup.Escape(config.Strategy)} {since:yyyy-MM-dd} → {until:yyyy-MM-dd} | {sizing} | fee ${feePerContract}/contract | fills={Output.SuggestionPricing.Normalize(settings.Pricing)}");
 		AnsiConsole.WriteLine();
 
 		var liveRunner = env.NewRunner(config, settings.StartingCash, feePerContract, topNPerStep: 1, settings.Lots, pricingMode: settings.Pricing, replayOpens: livePicks);
@@ -113,7 +113,7 @@ internal sealed class AIPerformanceCommand : AsyncCommand<AIPerformanceSettings>
 
 		foreach (var warning in AIContext.ConfigDriftWarnings(settings, since))
 			AnsiConsole.MarkupLine($"[yellow]⚠ {Markup.Escape(warning)}[/]");
-		AIPerformanceRenderer.Render(live, bt, liveRunner.ReplayUnsized, livePicks, settings.ShowFills);
+		AICompareRenderer.Render(live, bt, liveRunner.ReplayUnsized, livePicks, settings.ShowFills);
 		return 0;
 	}
 

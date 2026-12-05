@@ -1125,7 +1125,7 @@ ai backtest sweep knobs (override the merged config for this run — parameter e
   --open-before <HHMM>          opener.latestEntryTimeEt — suppress opens AFTER this ET time (backtest + watch; scan ignores it)
   --enable-structure <name>     Force-enable a structure for this run (repeatable)
 
-ai performance only (live picks vs backtest, scored strategies):
+ai compare only (live picks vs backtest, scored strategies):
   --since <date>           Start date YYYY-MM-DD. Default (and earliest): the first day with a live pick in the proposal log.
   --until <date>           End date YYYY-MM-DD. Default: the most recent session the evening backfill has landed.
   --starting-cash <amt>    Starting cash of both paths; each sizes from its own equity. Default: 10000.
@@ -1223,19 +1223,19 @@ wa ai backtest SPXW --since 2026-01-01 --starting-cash 10000 --fills-jsonl /tmp/
 
 The fill ledger (`--show-fills`) carries per-trade and account-level return columns: `P&L %` (this trade's realized return as % of the opening debit/credit basis) and `Return` (cumulative realized return through the account, vs starting cash). Both blank on `Open` rows — nothing is realized until the lineage finalizes.
 
-#### Live vs backtest: `ai verify` and `ai performance`
+#### Live vs backtest: `ai verify` and `ai compare`
 
 Two separate questions, two commands:
 
 - **`wa ai verify <TICKER> --strategy <S>`: pick fidelity.** For each day the live watch proposed, does the backtest make the same pick at the same moment? The backtest is pinned to live's first-open minute (plus an unpinned run that flags a backtest that would have opened earlier) and each day gets a verdict: match, spot shift (strikes moved with the feed's spot gap), tie, shift (strikes and/or a leg on the neighboring expiry listing: short within 3 days, long within 14), leg flip or mismatch. It computes no P&L and reads no account state. The live pick is what the opener picked whether or not the real account could size it.
-- **`wa ai performance <TICKER> --strategy <S>`: performance.** What did the live picks earn against the backtest's own picks, from the same `--starting-cash`, through the same engine, quotes, sizing rule and exit rules? The live path books each day's live pick at the time live made it and its live submit price (the `--replay` mechanism), sized from that path's own equity (never at the size the real account proposed). The backtest path is a plain backtest that opens whenever its opener opens; it is not pinned to live's minute. Output: one row per entry day (each path's trade, size and P&L, whether the legs match, and Δ = Live − Backtest) and a Metric | Live | Backtest | Δ summary (equity, realized/unrealized P&L, drawdown, win rate, expectancy, profit factor). `--lots 1` compares per-trade results without compounding.
+- **`wa ai compare <TICKER> --strategy <S>`: compare what the picks earned.** What did the live picks earn against the backtest's own picks, from the same `--starting-cash`, through the same engine, quotes, sizing rule and exit rules? The live path books each day's live pick at the time live made it and its live submit price (the `--replay` mechanism), sized from that path's own equity (never at the size the real account proposed). The backtest path is a plain backtest that opens whenever its opener opens; it is not pinned to live's minute. Output: one row per entry day (each path's trade, size and P&L, whether the legs match, and Δ = Live − Backtest) and a Metric | Live | Backtest | Δ summary (equity, realized/unrealized P&L, drawdown, win rate, expectancy, profit factor). `--lots 1` compares per-trade results without compounding.
 
 Both warn when a config layer was modified inside the window, since every day is replayed with today's config.
 
 ```bash
 wa ai verify SPY --strategy DC2 --since 2026-11-03 --until 2026-12-03 --detail
-wa ai performance SPY --strategy DC2 --until 2026-12-03                # $10k each, compounding
-wa ai performance SPY --strategy DC2 --until 2026-12-03 --lots 1       # per-trade, no compounding
+wa ai compare SPY --strategy DC2 --until 2026-12-03                # $10k each, compounding
+wa ai compare SPY --strategy DC2 --until 2026-12-03 --lots 1       # per-trade, no compounding
 ```
 
 #### `ai dip`

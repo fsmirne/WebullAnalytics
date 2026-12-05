@@ -6,7 +6,7 @@ namespace WebullAnalytics.AI.Backtest;
 
 /// <summary>The offline market a backtest runs against: daily bars and closes, dividend schedules, risk-free rates, the minute-NBBO quote
 /// store and the quote source built on them. Loaded once per command and shared by every <see cref="BacktestRunner"/> it starts, so two runs
-/// over the same window (e.g. <c>wa ai performance</c>'s live and backtest paths) read the same quotes.</summary>
+/// over the same window (e.g. <c>wa ai compare</c>'s live and backtest paths) read the same quotes.</summary>
 internal sealed record BacktestEnvironment(
 	HistoricalBarCache Bars,
 	HistoricalPriceCache Closes,

@@ -5,10 +5,10 @@ using WebullAnalytics.AI.Backtest;
 namespace WebullAnalytics.AI;
 
 /// <summary>
-/// Console output of <c>wa ai performance</c>, in the backtest's style: one line per trading day that opened a trade on either path, then a
+/// Console output of <c>wa ai compare</c>, in the backtest's style: one line per trading day that opened a trade on either path, then a
 /// Metric | Live | Backtest | Δ summary. Money is dollars at each path's own size; Δ = Live − Backtest: how far live ran from the theoretical backtest.
 /// </summary>
-internal static class AIPerformanceRenderer
+internal static class AICompareRenderer
 {
 	public static void Render(BacktestResult live, BacktestResult bt, IReadOnlyList<(DateTime OpenEt, string Reason)> liveUnsized, IReadOnlyList<ProposalReplayOpen> livePicks, bool showFills)
 	{
@@ -83,7 +83,7 @@ internal static class AIPerformanceRenderer
 
 	private static void RenderSummary(BacktestResult live, BacktestResult bt, int liveUnsized)
 	{
-		var table = new Table().Border(TableBorder.Rounded).Title("[bold]Performance summary[/]");
+		var table = new Table().Border(TableBorder.Rounded).Title("[bold]Compare summary[/]");
 		table.AddColumn(new TableColumn("Metric").NoWrap());
 		table.AddColumn(new TableColumn("Live").RightAligned().NoWrap());
 		table.AddColumn(new TableColumn("Backtest").RightAligned().NoWrap());

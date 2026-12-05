@@ -79,7 +79,7 @@ internal static class AIVerifyRenderer
 		AnsiConsole.WriteLine();
 	}
 
-	/// <summary>Three aligned one-line rows per day — Live, BT, and Δ (Live − BT, as wa ai performance reads) — plus the unpinned BT on an early-open day, so
+	/// <summary>Three aligned one-line rows per day — Live, BT, and Δ (Live − BT, as wa ai compare reads) — plus the unpinned BT on an early-open day, so
 	/// every metric reads down a column the way the backtest's fill ledger does.</summary>
 	private static void RenderPickLedger(IReadOnlyList<VerifyRow> rows)
 	{

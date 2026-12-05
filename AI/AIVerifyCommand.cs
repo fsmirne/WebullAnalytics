@@ -171,7 +171,7 @@ internal sealed class VerifyBacktestHarness(AIConfig config, BacktestEnvironment
 /// <summary>
 /// <c>wa ai verify</c> — pick fidelity: does the backtest make the same PICK the live watch made at the same moment, for scored strategies
 /// (e.g. <c>SPY.DC2</c>) and cascade strategies (e.g. <c>SPXW.CASCADE</c>) — entry/strike/expiry alignment and cascade cadence offsets.
-/// It computes no P&L and reads no account state: what the picks went on to earn, at what size, is <c>wa ai performance</c>'s question.
+/// It computes no P&L and reads no account state: what the picks went on to earn, at what size, is <c>wa ai compare</c>'s question.
 /// The live pick is what the opener picked, whether or not the real account could size it (the opener picks before it sizes). For scored
 /// strategies the backtest is pinned to live's first-open minute; on a late-entry day an unpinned run also checks whether the backtest
 /// would have opened earlier (EARLY OPEN = mismatch).
@@ -646,7 +646,7 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 		if (gap > CurveMatchTolerance)
 			return (verdict, JoinNote(note, curveNote));
 		var spotDelta = btOpen.Spot - live.Spot;
-		// Notes read Live − Backtest, as wa ai performance's Δ does: how live's pick sat relative to the backtest's.
+		// Notes read Live − Backtest, as wa ai compare's Δ does: how live's pick sat relative to the backtest's.
 		// A spot shift is strikes following spot on the same listings; a moved expiry is not something spot explains.
 		if (verdict == VerifyVerdict.Shift && SameLegShape(ParsePaired(liveLegs), ParsePaired(btLegs)) && IsSpotDriven(ParsePaired(liveLegs), ParsePaired(btLegs), spotDelta, step))
 			return (VerifyVerdict.SpotShift, JoinNote($"spot {-spotDelta:+0.00;-0.00} → {note}", curveNote));
