@@ -24,13 +24,14 @@ internal sealed record InitChain(decimal? Spot, decimal StrikeStep, IReadOnlyLis
 /// <item>DTE window — a per-structure horizon, widened to the nearest listed expiry when none falls inside it.</item>
 /// <item>Widths — a step count means wildly different things per ticker (2 steps = 0.3% of spot on SPY, 3.8% on
 /// PBR), so widths are set as fractions of the 1σ expected move at the window's reference expiry
-/// (spot × ATM IV × √T on the ticker's market clock) and converted to strike steps.</item>
+/// (spot × ATM IV × √T on the ticker's market clock). The dollars are converted to steps on the chain itself:
+/// from each strike the enumerator measures the wing from (see <see cref="WidthAnchor"/>), outward, along that
+/// expiry's listed strikes of that option type, the median per side and fraction. Dividing by one strike
+/// increment instead overshoots wherever far-dated or far-OTM strikes are listed wider apart.</item>
 /// <item>Iron condor body — <c>bodyWidthSteps</c> is a filter on the distance between the two delta-band
 /// shorts, so it is read off the chain: the ladder-step distances the band actually produces, ±1 step.</item>
 /// <item>Condor body — one-sided: the far inner short sits <c>bodyWidthSteps</c> listed strikes beyond the
-/// delta-band anchor, away from spot. Set as σ fractions of the expected move, counted on each expiry's own
-/// ladder from each anchor the band produces (the median per fraction), so coarse far-dated ladders get
-/// fewer steps for the same dollar distance.</item>
+/// delta-band anchor, away from spot; σ fractions counted on the chain the same way as widths.</item>
 /// </list>
 /// A structure that implements <see cref="ISidedStructure"/> takes a side in <c>--structures</c>
 /// (<c>condor:put</c>), written to its <c>side</c> and applied to the chain reads above.
@@ -39,20 +40,25 @@ internal static class AIConfigInitStructures
 {
 	/// <summary>Structures a <c>--structures</c> list may name, with their derivation recipe. <c>WidthKey</c> is the
 	/// structure's wing-width list; <c>Fallback*</c> are used when the chain is unavailable.</summary>
-	private sealed record Template(int DteMin, int DteMax, string? WidthKey, decimal[] WidthSigmas, int[] FallbackWidths, BodyRule Body, decimal[] BodySigmas, int[] FallbackBody);
+	private sealed record Template(int DteMin, int DteMax, string? WidthKey, decimal[] WidthSigmas, int[] FallbackWidths, WidthAnchor Anchor, BodyRule Body, decimal[] BodySigmas, int[] FallbackBody);
 
 	/// <summary>How <c>bodyWidthSteps</c> is derived: not at all, from the put/call delta-band pair (iron condor),
 	/// or as σ fractions measured from the one-sided delta-band anchor away from spot (condor).</summary>
 	private enum BodyRule { None, DeltaBandPair, FromAnchor }
 
+	/// <summary>The strike the enumerator measures a structure's wing from, so a width counts listed strikes from
+	/// the same place: an out-of-the-money short in the <c>shortDelta</c> band (short vertical, iron condor,
+	/// condor), a long in the <c>longDelta</c> band on either side of spot (long vertical), or the listed strike
+	/// nearest spot (iron butterfly body). The wing runs away from spot: up for calls, down for puts.</summary>
+	internal enum WidthAnchor { None, ShortBand, LongBand, Atm }
 	private static readonly Dictionary<string, Template> Templates = new(StringComparer.Ordinal)
 	{
-		["longCallPut"] = new(21, 60, null, [], [], BodyRule.None, [], []),
-		["longVertical"] = new(21, 60, "widthSteps", [0.25m, 0.5m, 1.0m], [2, 4, 8], BodyRule.None, [], []),
-		["shortVertical"] = new(7, 30, "widthSteps", [0.25m, 0.5m, 0.75m], [2, 4, 6], BodyRule.None, [], []),
-		["ironCondor"] = new(7, 30, "widthSteps", [0.25m, 0.5m, 0.75m], [2, 4, 6], BodyRule.DeltaBandPair, [], [4, 6, 10]),
-		["condor"] = new(7, 30, "widthSteps", [0.25m, 0.5m, 0.75m], [2, 4], BodyRule.FromAnchor, [0.25m, 0.5m, 0.75m], [2, 4]),
-		["ironButterfly"] = new(7, 30, "wingSteps", [0.5m, 0.75m, 1.0m], [4, 6, 10], BodyRule.None, [], []),
+		["longCallPut"] = new(21, 60, null, [], [], WidthAnchor.None, BodyRule.None, [], []),
+		["longVertical"] = new(21, 60, "widthSteps", [0.25m, 0.5m, 1.0m], [2, 4, 8], WidthAnchor.LongBand, BodyRule.None, [], []),
+		["shortVertical"] = new(7, 30, "widthSteps", [0.25m, 0.5m, 0.75m], [2, 4, 6], WidthAnchor.ShortBand, BodyRule.None, [], []),
+		["ironCondor"] = new(7, 30, "widthSteps", [0.25m, 0.5m, 0.75m], [2, 4, 6], WidthAnchor.ShortBand, BodyRule.DeltaBandPair, [], [4, 6, 10]),
+		["condor"] = new(7, 30, "widthSteps", [0.25m, 0.5m, 0.75m], [2, 4], WidthAnchor.ShortBand, BodyRule.FromAnchor, [0.25m, 0.5m, 0.75m], [2, 4]),
+		["ironButterfly"] = new(7, 30, "wingSteps", [0.5m, 0.75m, 1.0m], [4, 6, 10], WidthAnchor.Atm, BodyRule.None, [], []),
 	};
 
 	/// <summary>The structures scaffolded when <c>--structures</c> is omitted: defined-risk, range-bound credit.</summary>
@@ -121,22 +127,23 @@ internal static class AIConfigInitStructures
 		var sigma = chain is { Spot: { } spot } ? ReferenceSigma(chain, spot, today, dteMin, dteMax) : null;
 		if (t.WidthKey != null)
 		{
-			var widths = sigma is { } s ? t.WidthSigmas.Select(f => Math.Max(1, (int)Math.Round(f * s.Sigma / chain!.StrikeStep, MidpointRounding.AwayFromZero))).Distinct().OrderBy(w => w).ToArray() : t.FallbackWidths;
-			node[t.WidthKey] = ToArray(widths);
-			note += sigma is { } r
-				? $" · {t.WidthKey} {Format(widths)} = {string.Join("/", t.WidthSigmas.Select(f => f.ToString("0.##", CultureInfo.InvariantCulture)))}σ of ${r.Sigma:0.00} (1σ to {r.Expiry:yyyy-MM-dd}, IV {r.Iv:0%})"
-				: $" · {t.WidthKey} {Format(widths)} (fallback — no live chain)";
+			var (deltaMin, deltaMax) = AnchorBand(node, t.Anchor);
+			var widths = (chain, sigma) is ({ Spot: { } sp }, { } s) ? LadderSteps(chain, sp, today, dteMin, dteMax, side, t.Anchor, deltaMin, deltaMax, s.Sigma, t.WidthSigmas) : null;
+			node[t.WidthKey] = ToArray(widths ?? t.FallbackWidths);
+			note += (widths, sigma) is ({ }, { } r)
+				? $" · {t.WidthKey} {Format(widths)} = {Fractions(t.WidthSigmas)}σ of ${r.Sigma:0.00} (1σ to {r.Expiry:yyyy-MM-dd}, IV {r.Iv:0%}) in listed strikes from the {AnchorName(t.Anchor)}"
+				: $" · {t.WidthKey} {Format(t.FallbackWidths)} (fallback — {(chain == null ? "no live chain" : "no anchor on the chain")})";
 		}
 		if (t.Body != BodyRule.None)
 		{
-			var (deltaMin, deltaMax) = (node["shortDeltaMin"]!.GetValue<decimal>(), node["shortDeltaMax"]!.GetValue<decimal>());
+			var (deltaMin, deltaMax) = AnchorBand(node, WidthAnchor.ShortBand);
 			var body = (t.Body, chain, sigma) switch
 			{
 				(BodyRule.DeltaBandPair, { Spot: { } sp }, _) => PairBodySteps(chain, sp, today, dteMin, dteMax, deltaMin, deltaMax),
-				(BodyRule.FromAnchor, { Spot: { } sp }, { } r) => AnchorBodySteps(chain, sp, today, dteMin, dteMax, deltaMin, deltaMax, side, r.Sigma, t.BodySigmas),
+				(BodyRule.FromAnchor, { Spot: { } sp }, { } r) => LadderSteps(chain, sp, today, dteMin, dteMax, side, WidthAnchor.ShortBand, deltaMin, deltaMax, r.Sigma, t.BodySigmas),
 				_ => null,
 			};
-			var how = t.Body == BodyRule.DeltaBandPair ? "delta-band shorts on the chain, ±1" : $"{string.Join("/", t.BodySigmas.Select(f => f.ToString("0.##", CultureInfo.InvariantCulture)))}σ beyond the delta-band anchor, on the chain's ladders";
+			var how = t.Body == BodyRule.DeltaBandPair ? "delta-band shorts on the chain, ±1" : $"{Fractions(t.BodySigmas)}σ in listed strikes beyond the {AnchorName(WidthAnchor.ShortBand)}";
 			node["bodyWidthSteps"] = ToArray(body ?? t.FallbackBody);
 			note += $" · bodyWidthSteps {Format(body ?? t.FallbackBody)}{(body == null ? " (fallback)" : $" ({how})")}";
 		}
@@ -182,9 +189,10 @@ internal static class AIConfigInitStructures
 	private static int[]? PairBodySteps(InitChain chain, decimal spot, DateTime today, int dteMin, int dteMax, decimal deltaMin, decimal deltaMax)
 	{
 		var bodies = new List<int>();
-		foreach (var (legs, inBand) in BandShortsByExpiry(chain, spot, today, dteMin, dteMax, deltaMin, deltaMax))
+		foreach (var (legs, years) in ExpiriesInWindow(chain, today, dteMin, dteMax))
 		{
 			var ladder = legs.Select(c => c.P.Strike).Distinct().OrderBy(k => k).ToList();
+			var inBand = InDeltaBand(legs, spot, years, deltaMin, deltaMax, otmOnly: true);
 			foreach (var put in inBand.Where(c => c.P.CallPut == "P"))
 				foreach (var call in inBand.Where(c => c.P.CallPut == "C"))
 					bodies.Add(ladder.IndexOf(call.P.Strike) - ladder.IndexOf(put.P.Strike));
@@ -194,58 +202,84 @@ internal static class AIConfigInitStructures
 		return Enumerable.Range(lo, bodies.Max() + 1 - lo + 1).ToArray();
 	}
 
-	/// <summary>One-sided body: for each delta-band anchor of the <paramref name="side"/> option types, on its
-	/// expiry's own ladder of that type, the step count from the anchor to the listed strike nearest
-	/// <c>anchor ∓ fraction × σ</c> (away from spot: down for puts, up for calls). One value per side and
-	/// fraction, the median over that side's anchors, unioned across sides (one <c>bodyWidthSteps</c> list serves
-	/// both, and their ladders can differ); a fraction whose target never clears the anchor by a full step is
-	/// dropped. Null when the band holds no anchor with a strike beyond it.</summary>
-	internal static int[]? AnchorBodySteps(InitChain chain, decimal spot, DateTime today, int dteMin, int dteMax, decimal deltaMin, decimal deltaMax, string side, decimal sigma, decimal[] fractions)
+	/// <summary>Converts dollar distances (<paramref name="fractions"/> × <paramref name="sigma"/>) into listed-strike
+	/// steps. For every expiry in the window and every option type <paramref name="side"/> enumerates, on that
+	/// expiry's ladder of that type: from each <paramref name="anchor"/> strike, the step count to the listed strike
+	/// nearest <c>anchor ± fraction × σ</c>, away from spot (up for calls, down for puts). One value per side and
+	/// fraction, the median over that side's anchors, unioned across sides; a fraction whose target never clears its
+	/// anchor by a full step is dropped. Null when the chain holds no anchor with a strike beyond it.</summary>
+	internal static int[]? LadderSteps(InitChain chain, decimal spot, DateTime today, int dteMin, int dteMax, string side, WidthAnchor anchor, decimal deltaMin, decimal deltaMax, decimal sigma, decimal[] fractions)
 	{
 		var types = StructureSide.Types(side);
 		var perFraction = types.ToDictionary(t => t, _ => fractions.Select(_ => new List<int>()).ToArray());
-		foreach (var (legs, inBand) in BandShortsByExpiry(chain, spot, today, dteMin, dteMax, deltaMin, deltaMax))
+		foreach (var (legs, years) in ExpiriesInWindow(chain, today, dteMin, dteMax))
 			foreach (var type in types)
 			{
-				var ladder = legs.Where(c => c.P.CallPut == type).Select(c => c.P.Strike).Distinct().OrderBy(k => k).ToList();
+				var ofType = legs.Where(c => c.P.CallPut == type).ToList();
+				var ladder = ofType.Select(c => c.P.Strike).Distinct().OrderBy(k => k).ToList();
+				if (ladder.Count == 0) continue;
 				var dir = type == "P" ? -1 : 1;
-				foreach (var anchor in inBand.Where(c => c.P.CallPut == type).Select(c => c.P.Strike).Distinct())
-				{
-					var from = ladder.IndexOf(anchor);
+				foreach (var from in Anchors(ofType, ladder, spot, years, anchor, deltaMin, deltaMax).Select(k => ladder.IndexOf(k)))
 					for (var i = 0; i < fractions.Length; i++)
 					{
-						var target = anchor + dir * fractions[i] * sigma;
+						var target = ladder[from] + dir * fractions[i] * sigma;
 						var to = Enumerable.Range(0, ladder.Count).MinBy(j => Math.Abs(ladder[j] - target));
 						var steps = (to - from) * dir;
 						if (steps >= 1) perFraction[type][i].Add(steps);
 					}
-				}
 			}
-		var body = perFraction.Values.SelectMany(f => f).Where(l => l.Count > 0).Select(Median).Distinct().OrderBy(w => w).ToArray();
-		return body.Length > 0 ? body : null;
+		var result = perFraction.Values.SelectMany(f => f).Where(l => l.Count > 0).Select(Median).Distinct().OrderBy(w => w).ToArray();
+		return result.Length > 0 ? result : null;
 	}
+
+	/// <summary>The strikes of one expiry and option type a width is measured from, per <see cref="WidthAnchor"/>.</summary>
+	private static IEnumerable<decimal> Anchors(List<(OptionParsed P, OptionContractQuote Q)> ofType, List<decimal> ladder, decimal spot, OptionTime years, WidthAnchor anchor, decimal deltaMin, decimal deltaMax) => anchor switch
+	{
+		WidthAnchor.Atm => [ladder.MinBy(k => Math.Abs(k - spot))],
+		WidthAnchor.ShortBand or WidthAnchor.LongBand => InDeltaBand(ofType, spot, years, deltaMin, deltaMax, otmOnly: anchor == WidthAnchor.ShortBand).Select(c => c.P.Strike).Distinct(),
+		_ => [],
+	};
+
+	/// <summary>The delta band a width anchor is drawn from: the structure's <c>shortDelta</c> or <c>longDelta</c> keys (none for ATM).</summary>
+	private static (decimal Min, decimal Max) AnchorBand(JsonObject node, WidthAnchor anchor) => anchor switch
+	{
+		WidthAnchor.ShortBand => (node["shortDeltaMin"]!.GetValue<decimal>(), node["shortDeltaMax"]!.GetValue<decimal>()),
+		WidthAnchor.LongBand => (node["longDeltaMin"]!.GetValue<decimal>(), node["longDeltaMax"]!.GetValue<decimal>()),
+		_ => (0m, 0m),
+	};
+
+	private static string AnchorName(WidthAnchor anchor) => anchor switch
+	{
+		WidthAnchor.ShortBand => "delta-band short",
+		WidthAnchor.LongBand => "delta-band long",
+		WidthAnchor.Atm => "ATM body",
+		_ => "",
+	};
+
+	private static string Fractions(decimal[] fractions) => string.Join("/", fractions.Select(f => f.ToString("0.##", CultureInfo.InvariantCulture)));
 
 	/// <summary>Lower median of a non-empty list.</summary>
 	private static int Median(List<int> values) => values.OrderBy(v => v).ElementAt((values.Count - 1) / 2);
 
-	/// <summary>Per listed expiry in the window: its contracts, and the OTM ones whose delta falls in the
-	/// short-delta band. Deltas use each strike's own chain IV, as the enumerator does.</summary>
-	private static IEnumerable<(List<(OptionParsed P, OptionContractQuote Q)> Legs, List<(OptionParsed P, OptionContractQuote Q)> InBand)> BandShortsByExpiry(InitChain chain, decimal spot, DateTime today, int dteMin, int dteMax, decimal deltaMin, decimal deltaMax)
+	/// <summary>Per listed expiry in the window that has not expired: its contracts and its time to expiry.</summary>
+	private static IEnumerable<(List<(OptionParsed P, OptionContractQuote Q)> Legs, OptionTime Years)> ExpiriesInWindow(InitChain chain, DateTime today, int dteMin, int dteMax)
 	{
-		var anchor = OptionMath.ObservationInstant();
+		var now = OptionMath.ObservationInstant();
 		foreach (var exp in chain.Expiries.Where(e => (e - today).Days >= dteMin && (e - today).Days <= dteMax))
 		{
 			var legs = chain.Contracts.Where(c => MarketCalendar.PreviousOpenOnOrBefore(c.P.ExpiryDate) == exp).ToList();
 			if (legs.Count == 0) continue;
-			var years = MarketClock.Between(legs[0].P.Root, anchor, exp.Date + OptionMath.MarketClose);
-			if (years.IsExpired) continue;
-			var inBand = legs
-				.Where(c => c.Q.ImpliedVolatility is > 0m && (c.P.CallPut == "P" ? c.P.Strike < spot : c.P.Strike > spot))
-				.Where(c => Math.Abs(OptionMath.Delta(spot, c.P.Strike, years, OptionMath.RiskFreeRate, c.Q.ImpliedVolatility!.Value, c.P.CallPut)) is var d && d >= deltaMin && d <= deltaMax)
-				.ToList();
-			yield return (legs, inBand);
+			var years = MarketClock.Between(legs[0].P.Root, now, exp.Date + OptionMath.MarketClose);
+			if (!years.IsExpired) yield return (legs, years);
 		}
 	}
+
+	/// <summary>The contracts whose |delta| falls in [<paramref name="deltaMin"/>, <paramref name="deltaMax"/>], each on
+	/// its own chain IV as the enumerator does; <paramref name="otmOnly"/> keeps only out-of-the-money strikes.</summary>
+	private static List<(OptionParsed P, OptionContractQuote Q)> InDeltaBand(IEnumerable<(OptionParsed P, OptionContractQuote Q)> legs, decimal spot, OptionTime years, decimal deltaMin, decimal deltaMax, bool otmOnly) => legs
+		.Where(c => c.Q.ImpliedVolatility is > 0m && (!otmOnly || (c.P.CallPut == "P" ? c.P.Strike < spot : c.P.Strike > spot)))
+		.Where(c => Math.Abs(OptionMath.Delta(spot, c.P.Strike, years, OptionMath.RiskFreeRate, c.Q.ImpliedVolatility!.Value, c.P.CallPut)) is var d && d >= deltaMin && d <= deltaMax)
+		.ToList();
 
 	private static JsonArray ToArray(IEnumerable<int> values) => new(values.Select(v => (JsonNode)v).ToArray());
 

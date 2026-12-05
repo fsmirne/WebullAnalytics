@@ -26,17 +26,35 @@ public class AIConfigInitStructuresTests
 	[InlineData("put", new[] { 4 })]
 	[InlineData("call", new[] { 1 })]
 	[InlineData("both", new[] { 1, 4 })]
-	public void CondorBodyIsMeasuredFromTheAnchorOnTheSidesOwnLadder(string side, int[] expected)
+	public void ShortBandStepsAreCountedOnTheSidesOwnLadder(string side, int[] expected)
 	{
 		var (chain, today) = Chain();
-		var body = AIConfigInitStructures.AnchorBodySteps(chain, 100m, today, 0, 60, 0.15m, 0.35m, side, sigma: 7.2m, fractions: [0.5m]);
+		var body = AIConfigInitStructures.LadderSteps(chain, 100m, today, 0, 60, side, AIConfigInitStructures.WidthAnchor.ShortBand, 0.15m, 0.35m, sigma: 7.2m, fractions: [0.5m]);
 		Assert.Equal(expected, body);
 	}
 
 	[Fact]
-	public void CondorBodyIsNullWhenNoAnchorIsInTheBand()
+	public void NullWhenNoAnchorIsInTheBand()
 	{
 		var (chain, today) = Chain();
-		Assert.Null(AIConfigInitStructures.AnchorBodySteps(chain, 100m, today, 0, 60, 0.60m, 0.70m, "put", sigma: 7.2m, fractions: [0.5m]));
+		Assert.Null(AIConfigInitStructures.LadderSteps(chain, 100m, today, 0, 60, "put", AIConfigInitStructures.WidthAnchor.ShortBand, 0.60m, 0.70m, sigma: 7.2m, fractions: [0.5m]));
+	}
+
+	/// <summary>The ATM body is the listed strike nearest spot on each side's ladder (100 on both): 0.5σ ≈ $3.6 is
+	/// 4 of the $1 put strikes below it and 1 of the $5 call strikes above it.</summary>
+	[Fact]
+	public void AtmStepsRunOutwardFromTheBodyOnEachSidesLadder()
+	{
+		var (chain, today) = Chain();
+		Assert.Equal(new[] { 1, 4 }, AIConfigInitStructures.LadderSteps(chain, 100m, today, 0, 60, "both", AIConfigInitStructures.WidthAnchor.Atm, 0m, 0m, sigma: 7.2m, fractions: [0.5m]));
+	}
+
+	/// <summary>A long-band anchor is not limited to out-of-the-money strikes: the 0.40-0.55 put band holds the ATM
+	/// put at 100, which the OTM-only short band excludes. The step count still runs away from spot.</summary>
+	[Fact]
+	public void LongBandStepsCountFromTheLongLeg()
+	{
+		var (chain, today) = Chain();
+		Assert.Equal(new[] { 4 }, AIConfigInitStructures.LadderSteps(chain, 100m, today, 0, 60, "put", AIConfigInitStructures.WidthAnchor.LongBand, 0.40m, 0.55m, sigma: 7.2m, fractions: [0.5m]));
 	}
 }
