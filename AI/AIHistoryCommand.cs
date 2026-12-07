@@ -44,7 +44,7 @@ internal sealed class AIHistorySettings : CommandSettings
 	public string? Vendor { get; set; }
 
 	[CommandOption("--audit")]
-	[Description("Report intraday CSV completeness over the full on-disk history (earliest CSV through yesterday). Audit's window is determined from on-disk CSVs, so it is mutually exclusive with --lookback-years. No network fetches. Reconciles sealed.json with any LooksComplete file not yet listed, and unseals sealed days that no longer pass (e.g. invalid volume) so the next run re-pulls them. Exit code 0 if every trading day is complete, 2 otherwise.")]
+	[Description("Report intraday CSV completeness over the full on-disk history (earliest CSV through yesterday). Audit's window is determined from on-disk CSVs, so it is mutually exclusive with --lookback-years. No network fetches. An unsealed day counts as partial (only a backfill or import that pulled the day seals it), and sealed days that no longer pass (e.g. invalid volume) are unsealed so the next run re-pulls them. Exit code 0 if every trading day is complete, 2 otherwise.")]
 	public bool Audit { get; set; }
 
 	[CommandOption("--import-webull-spx <file>")]

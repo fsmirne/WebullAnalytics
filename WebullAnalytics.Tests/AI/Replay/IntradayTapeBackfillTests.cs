@@ -124,4 +124,47 @@ public class IntradayTapeBackfillTests
 			Directory.Delete(Path.GetDirectoryName(dir)!, recursive: true);
 		}
 	}
+
+	[Fact]
+	public void Audit_UnsealedCompleteLookingFile_IsPartialAndStaysUnsealed()
+	{
+		// A live capture through 15:59 passes LooksComplete but was never pulled from the deep-history source: the audit must
+		// leave it for the backfill to merge and seal, not seal it as the day's tape.
+		var dir = Path.Combine(Path.GetTempPath(), $"IntradayTapeBackfillTests_{Guid.NewGuid():N}", "SPY");
+		try
+		{
+			IntradayTapeBackfill.WriteIntradayCsv(Path.Combine(dir, "2026-10-20.csv"), FullSession(zeroBars: 0));
+			Assert.True(IntradayTapeBackfill.LooksComplete(Path.Combine(dir, "2026-10-20.csv")));
+
+			var audit = IntradayTapeBackfill.AuditIntradayDir(dir, new DateTime(2026, 10, 20), new DateTime(2026, 10, 21));
+
+			Assert.Equal(new[] { new DateTime(2026, 10, 20) }, audit.Partial);
+			Assert.Empty(audit.Complete);
+			Assert.Empty(IntradayTapeBackfill.LoadSealedManifest(Path.Combine(dir, "sealed.json")));
+		}
+		finally
+		{
+			Directory.Delete(Path.GetDirectoryName(dir)!, recursive: true);
+		}
+	}
+
+	[Fact]
+	public void Audit_SealedFile_IsComplete()
+	{
+		var dir = Path.Combine(Path.GetTempPath(), $"IntradayTapeBackfillTests_{Guid.NewGuid():N}", "SPY");
+		try
+		{
+			IntradayTapeBackfill.WriteIntradayCsv(Path.Combine(dir, "2026-10-20.csv"), FullSession(zeroBars: 0));
+			IntradayTapeBackfill.SaveSealedManifest(Path.Combine(dir, "sealed.json"), new HashSet<DateTime> { new(2026, 10, 20) });
+
+			var audit = IntradayTapeBackfill.AuditIntradayDir(dir, new DateTime(2026, 10, 20), new DateTime(2026, 10, 21));
+
+			Assert.Equal(new[] { new DateTime(2026, 10, 20) }, audit.Complete);
+			Assert.Empty(audit.Partial);
+		}
+		finally
+		{
+			Directory.Delete(Path.GetDirectoryName(dir)!, recursive: true);
+		}
+	}
 }

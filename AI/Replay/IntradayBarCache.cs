@@ -11,8 +11,9 @@ namespace WebullAnalytics.AI.Replay;
 internal delegate Task<IReadOnlyList<MinuteBar>> IntradayBarFetcher(string ticker, BarInterval interval, int count, bool includeExtended, CancellationToken cancellation);
 
 /// <summary>Disk-backed cache of intraday OHLCV bars at <c>data/intraday/<TICKER>/<yyyy-mm-dd>.csv</c>.
-/// One file per NY-local session date. Today's file grows during the session; past-day files are
-/// sealed (never refetched once on disk). The fetcher is called only when the in-memory snapshot for
+/// One file per NY-local session date. The cache writes today's file only: it grows during the session, and the
+/// nightly backfill (<see cref="IntradayTapeBackfill"/>) completes and seals it once the day is past. A past day is
+/// read from disk and never written here. The fetcher is called only when the in-memory snapshot for
 /// the requested date is stale (current bar older than <see cref="_freshnessThreshold"/>) or absent
 /// entirely. Webull's m1 endpoint only serves ~5 trading days, so historical backfill beyond that
 /// window is a no-op.
@@ -22,9 +23,11 @@ internal delegate Task<IReadOnlyList<MinuteBar>> IntradayBarFetcher(string ticke
 /// read at 10:10:02). A bar is final once the source has started the next one, so such a request refetches until the cache holds a bar
 /// starting at or after the requested minute's end, retrying briefly while the source has not rolled over yet.
 ///
-/// Bars within a single fetch can span multiple NY dates — the cache splits the result by date and
-/// opportunistically writes every covered day, so a cold-start fetch at 11am ET also seals
-/// yesterday's file in one round trip.</summary>
+/// Bars within a single fetch can span multiple NY dates — the cache splits the result by date. A past date's
+/// bars stay in memory, and only when that date has no file on disk. Writing them would put a partial live
+/// capture into a past day's file: a cold-start fetch counts back 500 bars, which reaches only into the previous
+/// evening (09:30 → 04:00 is 330 bars, the other 170 cover 17:10–19:59), and the file then looked complete through
+/// the regular session, so the backfill sealed it without the 16:00–17:09 post-market it never fetched.</summary>
 internal sealed class IntradayBarCache
 {
 	private const int ColdStartCount = 500;
@@ -110,7 +113,7 @@ internal sealed class IntradayBarCache
 
 		// Decide whether to fetch:
 		//   - today's date: refetch when stale (cached bars older than freshness threshold)
-		//   - past date with no file: best-effort backfill within Webull's ~5-day m1 window
+		//   - past date with no file: best-effort fetch within Webull's ~5-day m1 window, held in memory only
 		//   - past date with file present: sealed, never refetched
 		//   - past date already confirmed empty in this process: skip (avoids re-fetching weekends
 		//     and holidays for every enumerated day in the lookback window)
@@ -135,7 +138,8 @@ internal sealed class IntradayBarCache
 		return bars;
 	}
 
-	/// <summary>One fetch merged into <paramref name="bars"/> (the date's cached bars) and written to disk, every NY date the response covers.</summary>
+	/// <summary>One fetch merged into <paramref name="bars"/> (the date's cached bars), every NY date the response covers: today's merged
+	/// bars are written to disk; a past date's are held in memory, and only when that date has no file (the file is authoritative).</summary>
 	private async Task<IReadOnlyList<MinuteBar>> FetchAndMergeAsync(string ticker, DateTime nyDate, BarInterval interval, bool includeExtended, IReadOnlyList<MinuteBar> bars, CancellationToken cancellation)
 	{
 		var todayNy = TodayNyDate();
@@ -154,16 +158,16 @@ internal sealed class IntradayBarCache
 
 		if (fetched.Count > 0)
 		{
-			// Webull returns bars that may span multiple NY dates. Group + write each date so a
-			// single cold-start round trip seals yesterday's file too.
 			var byDate = fetched.GroupBy(b => NyDateOf(b.Timestamp)).ToList();
 			var datesWithData = new HashSet<DateTime>();
 			foreach (var group in byDate)
 			{
 				datesWithData.Add(group.Key);
-				var existing = group.Key == nyDate ? bars : (ReadFromMemoryOrDisk(ticker, group.Key));
+				var isToday = group.Key == todayNy;
+				if (!isToday && File.Exists(FilePath(ticker, group.Key))) continue;
+				var existing = group.Key == nyDate ? bars : ReadFromMemoryOrDisk(ticker, group.Key);
 				var merged = Merge(existing, group.ToList());
-				WriteDiskFile(ticker, group.Key, merged);
+				if (isToday) WriteDiskFile(ticker, group.Key, merged);
 				lock (_memoryLock) { _memory[(ticker, group.Key)] = merged; }
 				if (group.Key == nyDate) bars = merged;
 			}
@@ -272,7 +276,7 @@ internal sealed class IntradayBarCache
 			sb.Append(b.Volume.ToString(CultureInfo.InvariantCulture)).Append('\n');
 		}
 
-		// Atomic write: temp + replace. Protects sealed historical files from a crash mid-write.
+		// Atomic write: temp + replace, so a crash mid-write never leaves a truncated file.
 		var tmp = path + ".tmp";
 		File.WriteAllText(tmp, sb.ToString());
 		AtomicFile.Replace(tmp, path);

@@ -323,18 +323,21 @@ internal static class IntradayTapeBackfill
 	}
 
 	/// <summary>Walks every trading day in [earliestNy, endNyExclusive) (never today — live capture owns
-	/// the current session) and classifies the on-disk CSV as complete, partial, or missing. As a side
-	/// effect, any LooksComplete=true CSV not yet in sealed.json is added and the manifest rewritten —
-	/// so sealed.json grows into an authoritative ledger of all known-good dates rather than only the
-	/// subset this command happens to write via massive.com. This auto-heals gaps left by older builds
-	/// (and by the live capture, which writes CSVs but never touches sealed.json) without needing a
-	/// separate reconcile command.
+	/// the current session) and classifies the on-disk CSV as complete (sealed), partial, or missing. Only a writer
+	/// that pulled the day from its deep-history source seals it (<see cref="BackfillAsync"/>, the imports); an unsealed
+	/// file is partial however complete it looks, so the next backfill merges the re-pull into it and seals the result.
+	/// The audit used to seal any unsealed file that <see cref="LooksComplete"/>, and that sealed the live capture as the
+	/// day's tape: Webull bars instead of massive's, ending where the watch stopped (16:00) plus whatever a later
+	/// cold-start fetch reached of the evening, since <see cref="LooksComplete"/> checks the regular session only.
 	/// <para><paramref name="reverifySealed"/> (`wa ai history --audit`) re-checks sealed days too and unseals any that no longer
 	/// pass <see cref="LooksComplete"/> — e.g. days sealed before the volume check existed — so the next backfill repairs them.
-	/// The nightly path trusts the seal and reads only unsealed files.</para></summary>
-	internal static IntradayAuditResult AuditIntraday(string inputTicker, DateTime earliestNy, DateTime endNyExclusive, bool reverifySealed = false)
+	/// The nightly path trusts the seal.</para></summary>
+	internal static IntradayAuditResult AuditIntraday(string inputTicker, DateTime earliestNy, DateTime endNyExclusive, bool reverifySealed = false) =>
+		AuditIntradayDir(Path.Combine(Program.ResolvePath("data/intraday"), inputTicker), earliestNy, endNyExclusive, reverifySealed);
+
+	/// <summary><see cref="AuditIntraday"/> over the tape directory <paramref name="intradayDir"/>.</summary>
+	internal static IntradayAuditResult AuditIntradayDir(string intradayDir, DateTime earliestNy, DateTime endNyExclusive, bool reverifySealed = false)
 	{
-		var intradayDir = Path.Combine(Program.ResolvePath("data/intraday"), inputTicker);
 		var sealedPath = Path.Combine(intradayDir, "sealed.json");
 		var sealedDates = LoadSealedManifest(sealedPath);
 
@@ -348,15 +351,11 @@ internal static class IntradayTapeBackfill
 			if (!MarketCalendar.IsOpen(d)) continue;
 			var path = Path.Combine(intradayDir, $"{d:yyyy-MM-dd}.csv");
 			if (!File.Exists(path)) { missing.Add(d); continue; }
-			var isSealed = sealedDates.Contains(d);
-			if (isSealed && !reverifySealed) { complete.Add(d); continue; }
-			if (LooksComplete(path))
-			{
-				complete.Add(d);
-				if (!isSealed) { sealedDates.Add(d); sealedDirty = true; }
-				continue;
-			}
-			if (isSealed) { sealedDates.Remove(d); unsealed.Add(d); sealedDirty = true; }
+			if (!sealedDates.Contains(d)) { partial.Add(d); continue; }
+			if (!reverifySealed || LooksComplete(path)) { complete.Add(d); continue; }
+			sealedDates.Remove(d);
+			unsealed.Add(d);
+			sealedDirty = true;
 			partial.Add(d);
 		}
 
@@ -508,7 +507,7 @@ internal static class IntradayTapeBackfill
 	///   <item>Early-close session: ≥200 RTH bars with the last bar between 12:59 and 13:00 ET
 	///     (closes 13:00 — July 3, day after Thanksgiving, Christmas Eve).</item>
 	/// </list>
-	/// Without the early-close branch, half-days never pass this check, never auto-seal in the audit,
+	/// Without the early-close branch, half-days never pass this check, never seal after a backfill,
 	/// and stay flagged as "partial" forever — see the SPY audit on 2026-05-23 which reported
 	/// 2025-07-03, 2025-11-28, 2025-12-24 as partial when they were actually complete given the close.
 	///

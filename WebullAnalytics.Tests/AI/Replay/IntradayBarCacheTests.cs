@@ -173,24 +173,60 @@ public class IntradayBarCacheTests
 	}
 
 	[Fact]
-	public async Task CrossDayFetch_SplitsByNyDateAndSealsHistorical()
+	public async Task CrossDayFetch_WritesTodayOnly_PastDayServedFromMemory()
 	{
+		// A cold-start fetch reaches back into the previous evening. Those bars must not become the past day's file: the
+		// backfill owns it, and a file holding only the evening tail would look like the day's tape.
 		var dir = Path.Combine(Path.GetTempPath(), $"IntradayCacheTests_{Guid.NewGuid():N}");
 		try
 		{
 			var now = NyTime(10, 30); // Monday 2026-05-18 10:30 ET
-			var fridayBar = Bar(new DateTimeOffset(2026, 5, 15, 19, 59, 0, TimeSpan.Zero)); // Friday 15:59 ET
+			var fridayBar = Bar(new DateTimeOffset(2026, 5, 15, 23, 59, 0, TimeSpan.Zero)); // Friday 19:59 ET
 			var mondayBar = Bar(NyTime(9, 31));
+			var calls = 0;
 			var fetcher = new IntradayBarFetcher((_, _, _, _, _) =>
-				Task.FromResult<IReadOnlyList<MinuteBar>>(new[] { fridayBar, mondayBar }));
+			{
+				calls++;
+				return Task.FromResult<IReadOnlyList<MinuteBar>>(new[] { fridayBar, mondayBar });
+			});
 			var cache = new IntradayBarCache(fetcher, dir, utcNow: () => now);
 
-			await cache.GetBarsAsync("SPX", NyTime(9, 30), now, BarInterval.M1, false, CancellationToken.None);
+			await cache.GetBarsAsync("SPY", NyTime(9, 30), now, BarInterval.M1, true, CancellationToken.None);
 
-			var fridayPath = Path.Combine(dir, "SPX", "2026-05-15.csv");
-			var mondayPath = Path.Combine(dir, "SPX", "2026-05-18.csv");
-			Assert.True(File.Exists(fridayPath));
-			Assert.True(File.Exists(mondayPath));
+			Assert.False(File.Exists(Path.Combine(dir, "SPY", "2026-05-15.csv")));
+			Assert.True(File.Exists(Path.Combine(dir, "SPY", "2026-05-18.csv")));
+
+			var friday = await cache.GetBarsAsync("SPY", fridayBar.Timestamp, fridayBar.Timestamp, BarInterval.M1, true, CancellationToken.None);
+			Assert.Single(friday);
+			Assert.Equal(1, calls);
+		}
+		finally
+		{
+			if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+		}
+	}
+
+	[Fact]
+	public async Task CrossDayFetch_LeavesAnExistingPastDayFileUntouched()
+	{
+		var dir = Path.Combine(Path.GetTempPath(), $"IntradayCacheTests_{Guid.NewGuid():N}");
+		try
+		{
+			Directory.CreateDirectory(Path.Combine(dir, "SPY"));
+			var fridayPath = Path.Combine(dir, "SPY", "2026-05-15.csv");
+			const string fridayCsv = "timestamp_utc,open,high,low,close,volume\n2026-05-15T23:59:00Z,500.123,500.5,500,500.25,1000\n";
+			await File.WriteAllTextAsync(fridayPath, fridayCsv, TestContext.Current.CancellationToken);
+
+			var now = NyTime(10, 30);
+			var fridayBar = Bar(new DateTimeOffset(2026, 5, 15, 23, 59, 0, TimeSpan.Zero), close: 499m);
+			var fetcher = new IntradayBarFetcher((_, _, _, _, _) => Task.FromResult<IReadOnlyList<MinuteBar>>(new[] { fridayBar, Bar(NyTime(9, 31)) }));
+			var cache = new IntradayBarCache(fetcher, dir, utcNow: () => now);
+
+			await cache.GetBarsAsync("SPY", NyTime(9, 30), now, BarInterval.M1, true, CancellationToken.None);
+
+			Assert.Equal(fridayCsv, await File.ReadAllTextAsync(fridayPath, TestContext.Current.CancellationToken));
+			var friday = await cache.GetBarsAsync("SPY", fridayBar.Timestamp, fridayBar.Timestamp, BarInterval.M1, true, CancellationToken.None);
+			Assert.Equal(500.25m, Assert.Single(friday).Close);
 		}
 		finally
 		{
