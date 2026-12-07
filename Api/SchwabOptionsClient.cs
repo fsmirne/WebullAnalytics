@@ -164,7 +164,7 @@ internal static class SchwabOptionsClient
 	/// Every attempt waits its turn at <see cref="RateGate.Schwab"/>, shared by every local process, and a 429 — Schwab's own sporadic
 	/// throttling, which arrives well under any rate the gate holds (see its comment) — is retried after its Retry-After, a bounded number of times. Other failures (auth, 502 TooBig, timeouts)
 	/// propagate to the caller unchanged. <paramref name="label"/> names the request (symbol and expiry window) in the 429 line, with Schwab's body and headers (<see cref="DescribeThrottle"/>),
-	/// so a throttled request can be told apart from the rest of a tick's fetches.</summary>
+	/// so a throttled request can be told apart from the rest of a tick's fetches. Every attempt, retries included, is recorded in <see cref="SchwabRequestLog"/>.</summary>
 	private static async Task<(HttpStatusCode Status, string Body)> SendWithTransientRetryAsync(string url, string label, string accessToken, CancellationToken ct)
 	{
 		const int maxAttempts = 3;
@@ -172,12 +172,24 @@ internal static class SchwabOptionsClient
 		{
 			try
 			{
+				var gateClock = System.Diagnostics.Stopwatch.StartNew();
 				await RateGate.Schwab.WaitAsync(Host, "", ChainsPath, ct);
+				var gateWait = gateClock.Elapsed;
 				using var request = new HttpRequestMessage(HttpMethod.Get, url);
 				request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
 				request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
 
-				using var response = await SchwabHttp.Client.SendAsync(request, ct);
+				var sentUtc = DateTime.UtcNow;
+				var clock = System.Diagnostics.Stopwatch.StartNew();
+				HttpResponseMessage sent;
+				try { sent = await SchwabHttp.Client.SendAsync(request, ct); }
+				catch (Exception ex)
+				{
+					SchwabRequestLog.Record(sentUtc, label, attempt, gateWait, null, clock.Elapsed, $"{ex.GetType().Name}: {ex.Message}");
+					throw;
+				}
+				using var response = sent;
+				SchwabRequestLog.Record(sentUtc, label, attempt, gateWait, (int)response.StatusCode, clock.Elapsed);
 				if (response.StatusCode == HttpStatusCode.TooManyRequests && attempt < maxAttempts)
 				{
 					var wait = RateGate.RetryAfter(response, RateLimitWait, MaxRateLimitWait);
