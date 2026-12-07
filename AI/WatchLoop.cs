@@ -98,6 +98,7 @@ internal sealed class AIWatchCommand : AsyncCommand<AIWatchSettings>
 		// stopAt is computed AFTER the wait so --duration is relative to the start time, not launch time.
 		// Past-time policy: explicit --start in the past is a user error; a config-only startTime in the
 		// past means the user simply launched late, so we skip the wait and start immediately.
+		var start = DateTime.Now;
 		if (!string.IsNullOrWhiteSpace(config.Watch.StartTime))
 		{
 			var target = ComputeStartTime(config.Watch.StartTime);
@@ -114,7 +115,8 @@ internal sealed class AIWatchCommand : AsyncCommand<AIWatchSettings>
 			else
 			{
 				AnsiConsole.MarkupLine($"[dim]Waiting until {target:HH:mm:ss} ({wait.TotalMinutes:F1} min) before first tick...[/]");
-				try { await Task.Delay(wait, cancellation); } catch (OperationCanceledException) { return 0; }
+				try { await DelayUntilAsync(target, cancellation); } catch (OperationCanceledException) { return 0; }
+				start = target;
 			}
 		}
 
@@ -166,9 +168,10 @@ internal sealed class AIWatchCommand : AsyncCommand<AIWatchSettings>
 			config, LiveQuoteSource.VendorName(vendor), settings.EmitManagementProposals, BypassOpenerDailyCap: false, Repricer: repricer, Stops: brokerStops,
 			CascadeOpener: openEvaluator != null ? AIContext.BuildCascadeOpener(config, LiveQuoteSource.VendorName(vendor)) : null, ActionGate: new SemaphoreSlim(1, 1), Latest: new LatestCycle());
 		var opener = new WatchOpenerRunner(deps, openEvaluator, openSink, debug);
-		// The first tick waits for its slot; the opener's first run is the first opener slot from then (a minute boundary).
-		try { await DelayUntilAsync(WatchClock.SlotAtOrAfter(DateTime.Now, mgmtInterval), cancellation); } catch (OperationCanceledException) { return 0; }
-		var openerDueAt = WatchClock.SlotAtOrAfter(DateTime.Now, openerInterval);
+		// The first tick waits for its slot; the opener's first run is the first opener slot from then (a minute boundary). Setup above can outlast the
+		// first slot (a cold start), and then the first tick runs at once, late, as a late tick does in the loop.
+		var (firstTick, openerDueAt) = WatchClock.FirstSlots(start, mgmtInterval, openerInterval);
+		try { await DelayUntilAsync(firstTick, cancellation); } catch (OperationCanceledException) { return 0; }
 
 		// Entry window (ET, opener.earliestEntryTimeEt..latestEntryTimeEt): outside it the watch loop stops SUBMITTING
 		// opens — nulling the opener executor for the tick suppresses ONLY auto-execution (proposals still render,

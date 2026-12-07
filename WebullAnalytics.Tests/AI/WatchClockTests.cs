@@ -27,6 +27,18 @@ public class WatchClockTests
 		Assert.Equal(Day.AddHours(10).AddMinutes(1), WatchClock.SlotAtOrAfter(Day.AddHours(10).AddMilliseconds(1), TimeSpan.FromMinutes(1)));
 	}
 
+	[Theory]
+	[InlineData("09:31:00.000", 60, 60, "09:31:00.000", "09:31:00.000")]   // startTime on a minute: tick and opener both at it, not one slot later each
+	[InlineData("09:31:00.000", 5, 60, "09:31:00.000", "09:31:00.000")]
+	[InlineData("09:30:12.300", 5, 60, "09:30:15.000", "09:31:00.000")]   // launched mid-minute: first tick on the next management slot, opener on the next minute
+	[InlineData("09:30:12.300", 60, 60, "09:31:00.000", "09:31:00.000")]
+	public void FirstSlotsComeFromTheIntendedStart(string start, int manage, int opener, string tick, string openerAt)
+	{
+		var (firstTick, firstOpener) = WatchClock.FirstSlots(Day + TimeSpan.Parse(start), TimeSpan.FromSeconds(manage), TimeSpan.FromSeconds(opener));
+		Assert.Equal(Day + TimeSpan.Parse(tick), firstTick);
+		Assert.Equal(Day + TimeSpan.Parse(openerAt), firstOpener);
+	}
+
 	[Fact]
 	public void MinuteOfIsTheBoundaryAtOrBefore()
 	{

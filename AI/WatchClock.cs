@@ -20,6 +20,16 @@ internal static class WatchClock
 	/// <summary>The first slot at or after <paramref name="now"/>.</summary>
 	internal static DateTime SlotAtOrAfter(DateTime now, TimeSpan interval) => (now - now.Date).Ticks % interval.Ticks == 0 ? now : NextSlot(now, interval);
 
+	/// <summary>The loop's first tick and first opener run, from the instant the loop means to start at (its startTime, or launch): the first management
+	/// slot at or after it, and the first opener slot at or after that. Both come from that intended instant, never from the clock read after a wait: a
+	/// wait wakes a few ms past its target, and a slot taken at or after that instant is the next one (startTime 09:31:00 first ticked at 09:32:00 and
+	/// first ran the opener at 09:33:00, 2026-12-07).</summary>
+	internal static (DateTime Tick, DateTime Opener) FirstSlots(DateTime start, TimeSpan managementInterval, TimeSpan openerInterval)
+	{
+		var tick = SlotAtOrAfter(start, managementInterval);
+		return (tick, SlotAtOrAfter(tick, openerInterval));
+	}
+
 	/// <summary>The minute boundary at or before <paramref name="t"/>: the instant an aligned decision at <paramref name="t"/> reads its bar inputs as of.</summary>
 	internal static DateTime MinuteOf(DateTime t) => new(t.Ticks - t.Ticks % TimeSpan.TicksPerMinute, t.Kind);
 
