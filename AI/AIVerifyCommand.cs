@@ -264,7 +264,7 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 			if (isCascade)
 			{
 				var btResult = await harness.RunDayAsync(dayDt, null, cancellation);
-				allRows.AddRange(await CompareCascadeDayAsync(date, ticker, dayProposals, btResult, env.RateHistory, cancellation));
+				allRows.AddRange(await CompareCascadeDayAsync(date, ticker, config.Opener.Cascade, dayProposals, btResult, env.RateHistory, cancellation));
 				continue;
 			}
 
@@ -463,7 +463,7 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 	private static string JoinNote(string a, string b) => a == "" ? b : b == "" ? a : $"{a} · {b}";
 
 	private static async Task<List<VerifyRow>> CompareCascadeDayAsync(
-		DateOnly date, string ticker,
+		DateOnly date, string ticker, OpenerCascadeConfig cascade,
 		List<LiveWatchProposal> dayProposals,
 		BacktestResult btResult, IReadOnlyList<(DateTime Date, double Rate)> rateHistory,
 		CancellationToken cancellation)
@@ -502,7 +502,7 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 				else if (minuteDiff <= 15.0)
 				{
 					// Check exact minute via offline CascadeReplaySession to see if the signal itself confirmed at live's minute.
-					var exactNote = await CheckExactMinuteCascadeAsync(ticker, dayDt, live, dayRate, () => replaySession, s => replaySession = s, cancellation);
+					var exactNote = await CheckExactMinuteCascadeAsync(ticker, cascade, dayDt, live, dayRate, () => replaySession, s => replaySession = s, cancellation);
 					verdict = VerifyVerdict.CadenceOffset;
 					detail = $"grid {(live.TimestampEt - btOpen.Date).TotalMinutes:+0;-0}m{exactNote}";
 				}
@@ -517,7 +517,7 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 			}
 			else
 			{
-				var exactNote = await CheckExactMinuteCascadeAsync(ticker, dayDt, live, dayRate, () => replaySession, s => replaySession = s, cancellation);
+				var exactNote = await CheckExactMinuteCascadeAsync(ticker, cascade, dayDt, live, dayRate, () => replaySession, s => replaySession = s, cancellation);
 				rows.Add(new VerifyRow(date, live.CascadeSetup?.ToString() ?? live.Structure, live, null, VerifyVerdict.Mismatch, $"live only {live.TimestampEt:HH:mm}{exactNote}"));
 			}
 		}
@@ -530,7 +530,7 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 	}
 
 	private static async Task<string> CheckExactMinuteCascadeAsync(
-		string ticker, DateTime dayDt, LiveWatchProposal live, double? dayRate,
+		string ticker, OpenerCascadeConfig cascade, DateTime dayDt, LiveWatchProposal live, double? dayRate,
 		Func<CascadeReplaySession?> getSession, Action<CascadeReplaySession?> setSession, CancellationToken ct)
 	{
 		if (live.CascadeSetup == null) return "";
@@ -547,8 +547,10 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 			if (session == null) return "";
 			var read = await session.ReadAsync(new TimeSpan(live.TimestampEt.Hour, live.TimestampEt.Minute, 0), ct);
 			if (read == null) return "";
-			var confirmed = read.Reading.PrimaryRegime == live.CascadeSetup.Value && read.Reading.Active;
-			return confirmed ? $", offline confirms {read.Reading.LeadingSetup.Score}" : $", offline {read.Reading.PrimaryRegime}";
+			// Confirmed as the config confirms it (each setup at its own trigger), not at the reading's default trigger.
+			var confirmed = cascade.Confirmed(read.Reading);
+			var mine = confirmed.FirstOrDefault(s => s.Regime == live.CascadeSetup.Value);
+			return mine != null ? $", offline confirms {mine.Score}" : $", offline {(confirmed.Count > 0 ? confirmed[0].Regime : CascadeRegime.Neutral)}";
 		}
 		catch
 		{

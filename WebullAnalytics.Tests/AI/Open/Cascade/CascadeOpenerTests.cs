@@ -894,6 +894,84 @@ public class CascadeOpenerTests
 		Assert.DoesNotContain(h.Ledger.Entries, e => e.Outcome == CascadeSignalLedger.Confirmed);
 	}
 
+	// ── Per-setup trigger ────────────────────────────────────────────────────────────────────────────────
+
+	/// <summary>A reading whose only setup, <paramref name="regime"/>, has cleared its gates (<paramref name="complete"/>) at <paramref name="score"/>, under
+	/// the default trigger 65: the screener calls a score under 65 neutral.</summary>
+	private static CascadeLiveRead Scored(CascadeRegime regime, int score, bool complete = true)
+	{
+		var r = Read(regime);
+		var setup = r.Reading.LeadingSetup with { Score = score, Complete = complete };
+		var primary = complete && score >= CascadeScreener.DefaultTriggerScore ? regime : CascadeRegime.Neutral;
+		return r with { Reading = r.Reading with { PrimaryRegime = primary, LeadingSetup = setup, Setups = new Dictionary<CascadeRegime, CascadeSetupEvaluation> { [regime] = setup } } };
+	}
+
+	private static AIConfig TriggerConfig(int bullTrapTrigger)
+	{
+		var config = Config();
+		config.Opener.Cascade.BullTrap.TriggerScore = bullTrapTrigger;
+		return config;
+	}
+
+	[Fact]
+	public async Task ALowerTriggerConfirmsTheSetupAtItsScore_AsAConfirmationNotALean()
+	{
+		using var h = new Harness { Next = Scored(CascadeRegime.BullTrap, 50) };
+		var p = Assert.Single(await h.Opener(config: TriggerConfig(45)).EvaluateAsync(Ctx(0), TestContext.Current.CancellationToken));
+		Assert.Equal(OpenStructureKind.ShortCallVertical, p.StructureKind);
+		Assert.StartsWith("cascade BULL TRAP 50/100", p.Rationale, StringComparison.Ordinal);
+		Assert.Contains(h.Ledger.Entries, e => e.Setup == CascadeRegime.BullTrap && e.Outcome == CascadeSignalLedger.Confirmed && e.Score == 50);
+	}
+
+	[Fact]
+	public async Task ALowerTriggerStillNeedsTheGates_AndTheDefaultTriggerIsUnchanged()
+	{
+		using var h = new Harness { Next = Scored(CascadeRegime.BullTrap, 50, complete: false) };
+		Assert.Empty(await h.Opener(config: TriggerConfig(45)).EvaluateAsync(Ctx(0), TestContext.Current.CancellationToken));   // gates not cleared
+		h.Next = Scored(CascadeRegime.BullTrap, 50);
+		Assert.Empty(await h.Opener().EvaluateAsync(Ctx(1), TestContext.Current.CancellationToken));                            // no triggerScore: 65
+		Assert.Empty(await h.Opener(config: TriggerConfig(55)).EvaluateAsync(Ctx(2), TestContext.Current.CancellationToken));   // under its own trigger
+		Assert.DoesNotContain(h.Ledger.Entries, e => e.Outcome == CascadeSignalLedger.Confirmed);
+	}
+
+	[Fact]
+	public async Task ATriggerMovesOnlyItsOwnSetup()
+	{
+		using var h = new Harness { Next = Scored(CascadeRegime.BearTrap, 50) };
+		Assert.Empty(await h.Opener(config: TriggerConfig(45)).EvaluateAsync(Ctx(0), TestContext.Current.CancellationToken));
+	}
+
+	[Fact]
+	public void WithNoTriggerSetConfirmedIsTheReadingsConfirmedSetups()
+	{
+		var cascade = Config().Opener.Cascade;
+		foreach (var read in new[] { Read(CascadeRegime.BullTrap), Read(CascadeRegime.Neutral), Scored(CascadeRegime.BullTrap, 64), Scored(CascadeRegime.BearTrap, 65) })
+			Assert.Equal(read.Reading.ConfirmedSetups, cascade.Confirmed(read.Reading));
+		var closed = Read(CascadeRegime.BullTrap);
+		closed = closed with { Reading = closed.Reading with { Terrain = closed.Reading.Terrain with { SessionClosed = true } } };
+		Assert.Empty(TriggerConfig(45).Opener.Cascade.Confirmed(closed.Reading));   // nothing confirms after the close
+	}
+
+	[Fact]
+	public void TriggerScoreIsValidated()
+	{
+		Assert.Null(AIConfigLoader.Validate(TriggerConfig(45)));
+		Assert.Contains("opener.cascade.bullTrap.triggerScore", AIConfigLoader.Validate(TriggerConfig(101)) ?? "");
+		var config = Config();
+		config.Opener.Cascade.BullCascade.TriggerScore = -1;   // a disabled setup's trigger still moves its confirmation
+		Assert.Contains("opener.cascade.bullCascade.triggerScore", AIConfigLoader.Validate(config) ?? "");
+		config = NeutralConfig();
+		config.Opener.Cascade.Neutral.Put.TriggerScore = 50;
+		Assert.Contains("opener.cascade.neutral.put.triggerScore", AIConfigLoader.Validate(config) ?? "");
+	}
+
+	[Fact]
+	public void TheWhatIfNamesTheSetupsOwnTrigger()
+	{
+		var whatIf = WhatIf(Scored(CascadeRegime.BullTrap, 50, complete: false), TriggerConfig(45));
+		Assert.StartsWith("unconfirmed — 50/100 clears the trigger (45)", whatIf!.Reason, StringComparison.Ordinal);
+	}
+
 	// ── What-if for an unconfirmed lead ──────────────────────────────────────────────────────────────────
 
 	private static CascadeOpener.WhatIf? WhatIf(CascadeLiveRead read, AIConfig? config = null) =>

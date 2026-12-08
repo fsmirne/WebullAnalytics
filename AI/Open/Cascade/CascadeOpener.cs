@@ -102,7 +102,7 @@ internal sealed class CascadeOpener
 
 		var reading = read.Reading;
 		var ticker = _config.Ticker;
-		var setup = reading.PrimaryRegime;
+		var toTrade = SetupsToTrade(reading);
 		var today = DateOnly.FromDateTime(nowEt);
 		var trades = new List<CascadeTradeSection.Trade>();
 		var notices = new List<string>();
@@ -113,9 +113,9 @@ internal sealed class CascadeOpener
 			return Array.Empty<OpenProposal>();
 		}
 
-		if (setup != CascadeRegime.Neutral)
+		if (toTrade.Count > 0)
 		{
-			foreach (var confirmed in SetupsToTrade(reading))
+			foreach (var confirmed in toTrade)
 			{
 				RecordConfirmation(today, ticker, confirmed.Regime, nowEt, confirmed.Score, read.Spot);
 				if (cfg.For(confirmed.Regime) is { Enabled: true } trade) TryEntry(confirmed.Regime, null, trade, read, ctx, nowEt, trades, notices, setupScore: confirmed.Score);
@@ -165,11 +165,12 @@ internal sealed class CascadeOpener
 		return new CascadeTradeSection.Outcome(label, final, retryUntil);
 	}
 
-	/// <summary>The confirmed setups of <paramref name="reading"/> that may trade: just the primary one, or with
-	/// <see cref="OpenerCascadeConfig.TradeAllConfirmed"/> every confirmed one, best score first.</summary>
+	/// <summary>The setups of <paramref name="reading"/> confirmed under this config (<see cref="OpenerCascadeConfig.Confirmed"/>, each setup at its own
+	/// trigger) that may trade: just the best-scoring one, or with <see cref="OpenerCascadeConfig.TradeAllConfirmed"/> every one, best score first.
+	/// Empty when nothing confirms.</summary>
 	internal IReadOnlyList<CascadeSetupEvaluation> SetupsToTrade(CascadeReading reading)
 	{
-		var confirmed = reading.ConfirmedSetups;
+		var confirmed = _config.Opener.Cascade.Confirmed(reading);
 		return _config.Opener.Cascade.TradeAllConfirmed ? confirmed : confirmed.Take(1).ToList();
 	}
 
@@ -178,7 +179,7 @@ internal sealed class CascadeOpener
 	internal (CascadeRegime Regime, CascadeSetupConfig Trade)? LeanSetup(CascadeReading reading)
 	{
 		var lead = reading.LeadingSetup;
-		return reading.PrimaryRegime == CascadeRegime.Neutral && _config.Opener.Cascade.For(lead.Regime) is { Enabled: true, MinLeanScore: > 0 } trade && lead.Score >= trade.MinLeanScore
+		return _config.Opener.Cascade.Confirmed(reading).Count == 0 && _config.Opener.Cascade.For(lead.Regime) is { Enabled: true, MinLeanScore: > 0 } trade && lead.Score >= trade.MinLeanScore
 			? (lead.Regime, trade)
 			: null;
 	}
@@ -289,9 +290,11 @@ internal sealed class CascadeOpener
 	{
 		var reading = read.Reading;
 		var lead = reading.LeadingSetup;
-		if (reading.PrimaryRegime != CascadeRegime.Neutral || reading.Terrain.SessionClosed || lead.Regime == CascadeRegime.Neutral || lead.Score < reading.TriggerScore) return null;
-		if (config.Opener.Cascade.For(lead.Regime) is not { Enabled: true } trade) return null;
-		var reason = $"unconfirmed — {lead.Score}/100 clears the trigger ({reading.TriggerScore}) but not the confirmation gates";
+		var cascade = config.Opener.Cascade;
+		if (reading.Terrain.SessionClosed || lead.Regime == CascadeRegime.Neutral || cascade.Confirmed(reading).Count > 0) return null;
+		var trigger = cascade.TriggerFor(lead.Regime, reading.TriggerScore);
+		if (lead.Score < trigger || cascade.For(lead.Regime) is not { Enabled: true } trade) return null;
+		var reason = $"unconfirmed — {lead.Score}/100 clears the trigger ({trigger}) but not the confirmation gates";
 		if (trade.EntryConditionFailure(reading, lead.Score) is { } failure) reason += $"; {failure}";
 		var (priced, skip) = PriceTrade(config, trade, read, now, nowEt, hv);
 		var label = CascadeReading.RegimeLabel(lead.Regime);

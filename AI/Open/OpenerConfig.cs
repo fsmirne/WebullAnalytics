@@ -249,6 +249,16 @@ internal sealed class OpenerCascadeConfig
 		_ => null,
 	};
 
+	/// <summary>The score at which <paramref name="regime"/> confirms under this config: its block's <see cref="CascadeSetupConfig.TriggerScore"/> when set,
+	/// otherwise <paramref name="readingTrigger"/> (the reading's own trigger, 65).</summary>
+	public int TriggerFor(Analyze.CascadeRegime regime, int readingTrigger) => For(regime) is { TriggerScore: > 0 } setup ? setup.TriggerScore : readingTrigger;
+
+	/// <summary>The setups of <paramref name="reading"/> that confirm under this config, best score first: each complete (its gates cleared) and at or
+	/// above its own <see cref="TriggerFor"/>; none after the close. With no block setting a trigger this is <see cref="Analyze.CascadeReading.ConfirmedSetups"/>.</summary>
+	public IReadOnlyList<Analyze.CascadeSetupEvaluation> Confirmed(Analyze.CascadeReading reading) => reading.Terrain.SessionClosed
+		? Array.Empty<Analyze.CascadeSetupEvaluation>()
+		: reading.Setups.Values.Where(s => s.Complete && s.Score >= TriggerFor(s.Regime, reading.TriggerScore)).OrderByDescending(s => s.Score).ToList();
+
 	/// <summary>Every trade block a config can name, by its config path under opener.cascade: the four setups, then the neutral setup's two sides.</summary>
 	[JsonIgnore] public IEnumerable<(string Name, CascadeSetupConfig Setup)> TradeBlocks => Setups.Concat(new[] { ("neutral.call", Neutral.Call), ("neutral.put", Neutral.Put) });
 
@@ -313,8 +323,12 @@ internal sealed class CascadeSetupConfig
 
 	// Entry conditions on the confirming reading. A reading that fails one is not an entry: the setup stays open for a later reading of
 	// the day that passes, so these narrow WHEN a setup trades, never which first confirmation counts. Each is off at its default.
-	/// <summary>Minimum setup score (0–100) of the confirming reading; 0 = the confirmation threshold alone (opener.cascade's regime trigger, 65).</summary>
+	/// <summary>Minimum setup score (0–100) of the confirming reading; 0 = the confirmation threshold alone (<see cref="TriggerScore"/>).</summary>
 	[JsonPropertyName("minScore")] public int MinScore { get; set; } = 0;
+	/// <summary>The score (1–100) at which this setup confirms, its gates cleared; 0 = the regime trigger (65). Unlike <see cref="MinScore"/> it moves the
+	/// confirmation itself, so a lower trigger confirms the setup earlier in the day, and that confirmation is the day's first. Setup blocks only, not
+	/// the neutral sides.</summary>
+	[JsonPropertyName("triggerScore")] public int TriggerScore { get; set; } = 0;
 	/// <summary>Also trade on a reading that did not confirm but LEANS this way — "NEUTRAL · LEAN BULL TRAP": the setup is the reading's
 	/// leading one with at least this score, below the trigger or with a confirmation condition unmet. 0 = confirmed readings only. A lean
 	/// entry is the setup's one entry of the day (a later confirmation does not trade again), and it is not a confirmation: the neutral

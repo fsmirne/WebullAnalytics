@@ -681,6 +681,12 @@ internal static class AIConfigLoader
 		if (casc.RetrySeconds < 0) return $"opener.cascade.retrySeconds: must be ≥ 0, got {casc.RetrySeconds}";
 		if (casc.Neutral.Enabled && !ParsingHelpers.TryParseClockTime(casc.Neutral.AfterTimeEt, out _))
 			return $"opener.cascade.neutral.afterTimeEt: must be HH:mm, got '{casc.Neutral.AfterTimeEt}'";
+		// A setup's trigger moves its confirmation whether or not it trades (a confirmation also ends the neutral setup's day), so every block is checked.
+		foreach (var (name, setup) in casc.TradeBlocks)
+		{
+			if (setup.TriggerScore is < 0 or > 100) return $"opener.cascade.{name}.triggerScore: must be in [0, 100], got {setup.TriggerScore}";
+			if (setup.TriggerScore != 0 && name.StartsWith("neutral.", StringComparison.Ordinal)) return $"opener.cascade.{name}.triggerScore: the neutral setup has no confirmation; set it on a setup block";
+		}
 		foreach (var (name, setup) in casc.TradeBlocks)
 		{
 			if (!setup.Enabled || (name.StartsWith("neutral.", StringComparison.Ordinal) && !casc.Neutral.Enabled)) continue;

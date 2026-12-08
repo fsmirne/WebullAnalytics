@@ -1689,10 +1689,11 @@ internal sealed class BacktestRunner
 	private List<CascadeSetupConfig> CascadeTradesToPrice(Analyze.CascadeMoment moment)
 	{
 		var cfg = _config.Opener.Cascade;
-		if (moment.Reading.PrimaryRegime != Analyze.CascadeRegime.Neutral)
-			return _cascadeOpener!.SetupsToTrade(moment.Reading).Select(s => cfg.For(s.Regime)).Where(t => t is { Enabled: true }).Select(t => t!).ToList();
+		var confirmed = _cascadeOpener!.SetupsToTrade(moment.Reading);
+		if (confirmed.Count > 0)
+			return confirmed.Select(s => cfg.For(s.Regime)).Where(t => t is { Enabled: true }).Select(t => t!).ToList();
 		var trades = new List<CascadeSetupConfig>();
-		if (_cascadeOpener!.LeanSetup(moment.Reading) is { } lean) trades.Add(lean.Trade);
+		if (_cascadeOpener.LeanSetup(moment.Reading) is { } lean) trades.Add(lean.Trade);
 		if (cfg.Neutral.Enabled && ParsingHelpers.TryParseClockTime(cfg.Neutral.AfterTimeEt, out var after) && moment.TimeEt >= after)
 			trades.AddRange(cfg.Neutral.EnabledSides.Select(x => x.Trade));
 		return trades;
