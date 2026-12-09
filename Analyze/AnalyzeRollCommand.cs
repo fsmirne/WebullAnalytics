@@ -32,7 +32,7 @@ internal sealed class AnalyzeRollSettings : AnalyzeIvOverrideSettings
 	public string? Leg { get; set; }
 
 	[CommandOption("--to <SYMBOL>")]
-	[Description("Target OCC option symbol. Alone (without --strikes/--exp), renders the price-by-time roll-credit grid directly. Combined with --strikes/--exp, anchors the chain sweep on this contract's strike & expiry.")]
+	[Description("Target OCC option symbol. Alone (without --strikes/--exp), compares Hold against this one roll, then renders its price-by-time roll-credit grid. Combined with --strikes/--exp, anchors the chain sweep on this contract's strike & expiry.")]
 	public string? To { get; set; }
 
 	[CommandOption("--strikes <N>")]
@@ -1008,11 +1008,11 @@ internal sealed class AnalyzeRollCommand : AsyncCommand<AnalyzeRollSettings>
 			}
 		}
 
-		// Direct grid mode: --to provided WITHOUT --strikes or --exp
-		var directGridMode = targetParsed != null && !settings.Strikes.HasValue && !settings.Exp.HasValue;
+		// Single-target mode: --to WITHOUT --strikes or --exp compares Hold against that one roll (a ±0 sweep), then renders its grid.
+		var singleTarget = targetParsed != null && !settings.Strikes.HasValue && !settings.Exp.HasValue;
 
 		int strikesN = 0, expN = 0;
-		if (!directGridMode)
+		if (!singleTarget)
 		{
 			strikesN = settings.Strikes ?? (isInteractive
 				? AnsiConsole.Prompt(new TextPrompt<int>("Strikes (±N around anchor):")
@@ -1072,13 +1072,6 @@ internal sealed class AnalyzeRollCommand : AsyncCommand<AnalyzeRollSettings>
 
 		var writer = toText ? new StringWriter() : null;
 		var console = writer != null ? TextFileExporter.CreateTextConsole(writer) : AnsiConsole.Console;
-
-		if (directGridMode)
-		{
-			var rc = RollGridRenderer.Render(console, rolledLeg, staticLegs, targetSymbol!, targetParsed!, spot, quotes, ivOverrides, settings, ascii: toText);
-			if (writer != null) TextFileExporter.WriteConsoleOutputToTextFile(writer, settings.OutputPath ?? AnalyzeCommon.DefaultTextOutputName("roll"), "Roll analysis exported to");
-			return rc;
-		}
 
 		// Step 4: Enumerate candidates on the chain
 		var anchorParsed = targetParsed ?? rolledLeg.Option;
@@ -1193,11 +1186,14 @@ internal sealed class AnalyzeRollCommand : AsyncCommand<AnalyzeRollSettings>
 			console, ticker, spot, rolledLeg, positionLegs, currentRow, displayed,
 			evaluated.Count, skippedIlliquid, strikesN, expN, anchorParsed.Strike, settings.Cash, settings.CreditOnly, settings.UseBidAsk, settings.Sort, ascii: toText);
 
+		var rc = singleTarget ? RollGridRenderer.Render(console, rolledLeg, staticLegs, targetSymbol!, targetParsed!, spot, quotes, ivOverrides, settings, ascii: toText) : 0;
+
 		if (writer != null)
 		{
 			TextFileExporter.WriteConsoleOutputToTextFile(writer, settings.OutputPath ?? AnalyzeCommon.DefaultTextOutputName("roll"), "Roll analysis exported to");
-			return 0;
+			return rc;
 		}
+		if (singleTarget) return rc;
 
 		// Step 6: Optional interactive drill-down into the price-by-time grid
 		if (isInteractive && displayed.Count > 0)
