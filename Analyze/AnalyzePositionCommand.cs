@@ -278,7 +278,7 @@ internal sealed class AnalyzePositionCommand : AsyncCommand<AnalyzePositionSetti
 			}
 		}
 
-		var spotOverrides = await AnalyzeCommon.ResolveSpotOverrideMapAsync(settings.Spot, settings.SpotSession, [ticker], settings.ResolvedVendor, underlyingPrices, cancellation);
+		var spotOverrides = await AnalyzeCommon.ResolveSpotOverrideMapAsync(settings.Spot, settings.Extended, [ticker], settings.ResolvedVendor, underlyingPrices, cancellation);
 		decimal ovSpot = 0m;
 		var hasSpotOverride = spotOverrides != null && ParsingHelpers.TryResolveForRoot(spotOverrides, ticker, out ovSpot);
 		var spot = hasSpotOverride ? ovSpot
@@ -382,7 +382,7 @@ internal sealed class AnalyzePositionCommand : AsyncCommand<AnalyzePositionSetti
 		// the quote's iv field everywhere downstream, so one pass here aligns the whole command with
 		// 'wa report --calibrated'. Legs whose mid can't back-solve keep the broker IV; explicit --iv
 		// overrides still win (ResolveIV checks them first). Calibrate against underlyingPrices[ticker]: the spot the
-		// board is struck at — the book's own, or the --spot / --extended / --overnight override it was re-marked to —
+		// board is struck at — the book's own, or the --spot / --extended override it was re-marked to —
 		// so the dividend-adjusted mid->IV solve reflects where the quotes stand.
 		if (quotes != null && (asOfMarket != null || settings.Calibrated))
 		{
@@ -2803,7 +2803,7 @@ internal sealed class AnalyzePositionCommand : AsyncCommand<AnalyzePositionSetti
 
 		var extras = new List<string>();
 		if (!string.IsNullOrEmpty(settings.Spot)) extras.Add($"--spot {settings.Spot}");
-		else if (settings.SpotSession.Flag() is { } sessionFlag) extras.Add(sessionFlag);
+		else if (settings.Extended) extras.Add("--extended");
 		if (!string.IsNullOrEmpty(settings.Date)) extras.Add($"--date {settings.Date}");
 		var suffix = extras.Count > 0 ? " " + string.Join(" ", extras) : "";
 

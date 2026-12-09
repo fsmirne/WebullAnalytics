@@ -206,7 +206,7 @@ internal static class AnalyzeCommon
 
 	/// <summary>Appends <paramref name="tradesSpec"/> to <paramref name="trades"/> as synthetic trades stamped at <paramref name="baseTime"/>
 	/// (sequenced after the existing ones). A leg priced at BID|MID|ASK resolves from the market at the evaluation instant (a past instant's
-	/// real books, else the live chain) re-marked sticky-strike to the evaluation spot (<c>--spot</c> / <c>--extended</c> / <c>--overnight</c>,
+	/// real books, else the live chain) re-marked sticky-strike to the evaluation spot (<c>--spot</c> / <c>--extended</c>,
 	/// <see cref="RemarkToSpots"/>), so the fill price agrees with the spot the grids value the position at. Returns those quotes and spots,
 	/// the spot overrides resolved (null when none, or when no market prices were needed; the report pipeline reuses them so it values at
 	/// the same spot without resolving it again), and <c>AsOf</c> = the quotes are a past instant's books. Null after printing the error.</summary>
@@ -234,7 +234,7 @@ internal static class AnalyzeCommon
 			}
 			if (underlyings != null)
 			{
-				spotOverrides = await ResolveSpotOverrideMapAsync(settings.Spot, settings.SpotSession, underlyings.Keys, vendor, underlyings, cancellation);
+				spotOverrides = await ResolveSpotOverrideMapAsync(settings.Spot, settings.Extended, underlyings.Keys, vendor, underlyings, cancellation);
 				(quotes, underlyings) = RemarkToSpots(quotes, underlyings, spotOverrides);
 			}
 		}
@@ -377,8 +377,8 @@ internal static class AnalyzeCommon
 		return result;
 	}
 
-	/// <summary>Moves the board to the spot each run evaluates at: every root in <paramref name="overrides"/> (--spot / --extended /
-	/// --overnight) is re-marked sticky-strike (<see cref="QuoteRemark.StickyStrike"/>) from the spot its book is struck at
+	/// <summary>Moves the board to the spot each run evaluates at: every root in <paramref name="overrides"/> (--spot / --extended)
+	/// is re-marked sticky-strike (<see cref="QuoteRemark.StickyStrike"/>) from the spot its book is struck at
 	/// (<paramref name="bookSpots"/>) to the override. Returns the re-marked quotes and the spot map they are now consistent with
 	/// (book spots with the overrides applied), so downstream code treats the result as a book struck at the evaluation spot —
 	/// mids, IV back-solves and theoretical prices all agree on it.</summary>
@@ -401,14 +401,13 @@ internal static class AnalyzeCommon
 		return (quotes, spots);
 	}
 
-	/// <summary>Merges explicit <c>--spot</c> entries with the live <paramref name="session"/>'s prices (<c>--extended</c> /
-	/// <c>--overnight</c>) for <paramref name="tickers"/>. Explicit <c>--spot</c> entries win per ticker; the session fills in any
-	/// remaining tickers (no-op at a past <c>--date</c>). <paramref name="resolved"/> is a map an earlier call in the same run already
+	/// <summary>Merges explicit <c>--spot</c> entries with the latest off-hours prices (<c>--extended</c>) for <paramref name="tickers"/>.
+	/// Explicit <c>--spot</c> entries win per ticker; <paramref name="extended"/> fills in any remaining tickers (no-op at a past <c>--date</c>). <paramref name="resolved"/> is a map an earlier call in the same run already
 	/// resolved: its tickers keep those spots and aren't fetched again, so one run values every leg at one session print. Returns null
 	/// when nothing yields an override.</summary>
 	internal static async Task<Dictionary<string, decimal>?> ResolveSpotOverrideMapAsync(
 		string? spotSpec,
-		SpotSession session,
+		bool extended,
 		IEnumerable<string> tickers,
 		QuoteVendor vendor,
 		IReadOnlyDictionary<string, decimal>? rthSpots,
@@ -420,18 +419,13 @@ internal static class AnalyzeCommon
 			foreach (var (ticker, price) in ReportCommand.ParseUnderlyingPriceOverrides(spotSpec))
 				overrides[ticker] = price;
 
-		if (session != SpotSession.Regular && !EvaluationDate.IsPast)
+		if (extended && !EvaluationDate.IsPast)
 		{
 			var missing = tickers
 				.Where(t => !string.IsNullOrWhiteSpace(t) && !ParsingHelpers.TryResolveForRoot(overrides, t, out _))
 				.Distinct(StringComparer.OrdinalIgnoreCase)
 				.ToList();
-			if (missing.Count > 0 && session == SpotSession.Overnight)
-			{
-				foreach (var (t, price) in await ResolveOvernightSpotsAsync(missing, cancellation))
-					overrides[t] = price;
-			}
-			else if (missing.Count > 0)
+			if (missing.Count > 0)
 			{
 				var extSpots = await ResolveExtendedSpotsAsync(missing, vendor, cancellation, rthSpots);
 				foreach (var (t, price) in extSpots)
@@ -453,35 +447,10 @@ internal static class AnalyzeCommon
 		return overrides.Count > 0 ? overrides : null;
 	}
 
-	/// <summary>Resolves the latest overnight-session (20:00–04:00 ET) price for each ticker from Webull's chart tape, whatever the
-	/// quote vendor (Schwab has no overnight print). A ticker whose latest bar is not an overnight one — the session is closed, or the
-	/// symbol doesn't trade in it — gets no entry and a warning, so it keeps its regular spot rather than a stale post-market price.
-	/// Nothing is cached or written to disk.</summary>
-	private static async Task<Dictionary<string, decimal>> ResolveOvernightSpotsAsync(IReadOnlyList<string> tickers, CancellationToken cancellation)
-	{
-		var result = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
-		var apiConfig = AI.OpenCandidateEvaluator.TryLoadApiConfig();
-		if (apiConfig is not { Webull.Headers.Count: > 0 })
-		{
-			AnsiConsole.MarkupLine("[yellow]--overnight: no Webull headers in api-config.json (run 'sniff'); using the regular spot.[/]");
-			return result;
-		}
-
-		foreach (var ticker in tickers.Select(t => t.Trim().ToUpperInvariant()))
-		{
-			var bar = await WebullIntradayBars.FetchLatestOvernightBarAsync(apiConfig, ticker, cancellation);
-			if (bar == null)
-			{
-				AnsiConsole.MarkupLine($"[yellow]--overnight: no overnight-session price for {Markup.Escape(ticker)}; using the regular spot.[/]");
-				continue;
-			}
-			result[ticker] = Math.Round(bar.Close, 2);
-			AnsiConsole.MarkupLine($"[dim]--overnight: {Markup.Escape(ticker)} spot {result[ticker]:0.00} from the {MarketTime.ToEt(bar.Timestamp):ddd HH:mm} ET overnight bar.[/]");
-		}
-		return result;
-	}
-
-	/// <summary>Resolves the latest extended-hours (pre/post-market) spot price for each ticker in <paramref name="tickers"/>.
+	/// <summary>Resolves the latest off-hours spot price for each ticker in <paramref name="tickers"/>. After the 20:00 ET post-market close, a
+	/// ticker trading in the overnight session takes the VWAP of its last minutes of overnight tape from Webull's charts, whatever the vendor
+	/// (Schwab's extended price stops at the post-market close; see <see cref="WebullIntradayBars.FetchOvernightSpotAsync"/>); one that isn't
+	/// (the 20:00–21:00 gap, Friday night to Sunday 21:00, or a symbol with no overnight trading) falls through to the pre/post-market price.
 	/// On Schwab, non-index tickers read the extended-hours <c>underlyingPrice</c> already captured by the chain fetch (zero
 	/// extra round-trips). On Webull — and for SPX-family cash indexes (<c>SPXW</c>/<c>SPX</c>/<c>XSP</c>) on either vendor,
 	/// which have no extended-hours index print of their own — pulls the latest extended-hours 1-minute bar via
@@ -506,12 +475,19 @@ internal static class AnalyzeCommon
 			? WebullIntradayBars.CreateFetcher(apiConfig)
 			: null;
 
+		var overnightClock = apiConfig is { Webull.Headers.Count: > 0 } && WebullIntradayBars.IsOvernightSession(DateTimeOffset.UtcNow);
 		foreach (var ticker in distinct)
 		{
 			var isSpxFamily = WebullIntradayBars.SpxFamilyTickers.Contains(ticker);
 			decimal? extSpot = null;
 
-			if (vendor == QuoteVendor.Schwab && !isSpxFamily)
+			if (overnightClock && await WebullIntradayBars.FetchOvernightSpotAsync(apiConfig!, ticker, cancellation) is { } overnight)
+			{
+				extSpot = overnight.Price;
+				AnsiConsole.MarkupLine($"[dim]--extended: {Markup.Escape(ticker)} spot {overnight.Price:0.00}, the overnight VWAP {MarketTime.ToEt(overnight.From):ddd HH:mm}–{MarketTime.ToEt(overnight.Through):HH:mm} ET.[/]");
+			}
+
+			if (extSpot is not > 0m && vendor == QuoteVendor.Schwab && !isSpxFamily)
 			{
 				extSpot = SchwabOptionsClient.TryGetExtendedSpot(ticker)
 					?? await TryFetchSchwabExtendedSpotAsync(apiConfig, ticker, cancellation);

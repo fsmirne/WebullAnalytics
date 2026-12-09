@@ -61,27 +61,42 @@ internal static class WebullIntradayBars
 		};
 	}
 
-	/// <summary>The latest minute bar of <paramref name="ticker"/>'s overnight session (20:00–04:00 ET), or null when
-	/// its latest bar is not an overnight one (the session is closed, or the symbol doesn't trade in it). The SPX family
-	/// reads SPY's overnight tape scaled into index units, the same splice as its pre/post-market. Nothing is cached or
-	/// written: this only feeds an in-memory spot override (<c>--overnight</c>).</summary>
-	internal static async Task<MinuteBar?> FetchLatestOvernightBarAsync(ApiConfig apiConfig, string ticker, CancellationToken cancellation)
+	/// <summary>The VWAP of <paramref name="ticker"/>'s overnight-session tape over the <see cref="OvernightVwapWindow"/> ending at its latest bar, or null
+	/// when its latest bar is not an overnight one (the session is closed, or the symbol doesn't trade in it). The SPX family reads SPY's overnight
+	/// tape scaled into index units, the same splice as its pre/post-market. Nothing is cached or written: this only feeds an in-memory spot override
+	/// (<c>--extended</c> while the overnight session trades).</summary>
+	internal static async Task<OvernightSpot?> FetchOvernightSpotAsync(ApiConfig apiConfig, string ticker, CancellationToken cancellation)
 	{
 		var tickerIds = new ConcurrentDictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-		IReadOnlyList<MinuteBar> bars;
 		if (SpxFamilyTickers.Contains(ticker))
-			bars = await FetchSpxWithSpyExtendedAsync(apiConfig, ticker, tickerIds, BarInterval.M1, includeOvernight: true, cancellation);
-		else if (await ResolveChartTickerIdAsync(ticker, tickerIds, cancellation) is long tickerId)
-			bars = await WebullChartsClient.FetchIntradayBarsAsync(apiConfig, tickerId, BarInterval.M1, count: 5, includeExtended: true, cancellation, includeOvernight: true);
-		else
-			return null;
-
-		if (bars.Count == 0) return null;
-		var latest = bars[^1];
-		return latest.Close > 0m && IsOvernightSession(latest.Timestamp) ? latest : null;
+			return OvernightVwap(await FetchSpxWithSpyExtendedAsync(apiConfig, ticker, tickerIds, BarInterval.M1, includeOvernight: true, cancellation));
+		if (await ResolveChartTickerIdAsync(ticker, tickerIds, cancellation) is long tickerId)
+			return OvernightVwap(await WebullChartsClient.FetchIntradayBarsAsync(apiConfig, tickerId, BarInterval.M1, count: OvernightFetchCount, includeExtended: true, cancellation, includeOvernight: true));
+		return null;
 	}
 
-	/// <summary>True when a bar stamped <paramref name="barStart"/> falls in the overnight session: 20:00 ET up to the 04:00 ET pre-market open.</summary>
+	/// <summary>The overnight price of a tape (oldest-first): the <see cref="SessionVwap"/> of its overnight bars that start within <see cref="OvernightVwapWindow"/>
+	/// of its latest bar, or null when the latest bar is not an overnight one. Overnight volume is a fraction of a percent of the day's, so one minute's close
+	/// is one or two prints; the window's VWAP is the price that traded. Bars with no volume (the SPX family's SPY-scaled splice) make it the window's TWAP.</summary>
+	internal static OvernightSpot? OvernightVwap(IReadOnlyList<MinuteBar> bars)
+	{
+		if (bars.Count == 0 || bars[^1].Close <= 0m || !IsOvernightSession(bars[^1].Timestamp)) return null;
+		var latest = bars[^1].Timestamp;
+		var window = bars.Where(b => b.Timestamp > latest - OvernightVwapWindow && b.Close > 0m && IsOvernightSession(b.Timestamp)).ToList();
+		var vwap = new SessionVwap();
+		foreach (var bar in window) vwap.Add(bar);
+		return new OvernightSpot(Math.Round(vwap.Value, 2), window[0].Timestamp, latest);
+	}
+
+	/// <summary>An overnight-session spot: the VWAP of the minute bars starting <paramref name="From"/> through <paramref name="Through"/>.</summary>
+	internal readonly record struct OvernightSpot(decimal Price, DateTimeOffset From, DateTimeOffset Through);
+
+	internal static readonly TimeSpan OvernightVwapWindow = TimeSpan.FromMinutes(5);
+	private const int OvernightFetchCount = 15;
+
+	/// <summary>True when a bar stamped <paramref name="barStart"/> falls outside the 04:00–20:00 ET pre/post-market day: the overnight session.
+	/// It trades 21:00–04:00 ET on exchanges and the SIP since 2026-12-06 (23/5); before that Webull's overnight venue traded from 20:00, and the
+	/// historical query-mini tape (always overnight=1) carries those bars, so the boundary stays at the post-market close.</summary>
 	internal static bool IsOvernightSession(DateTimeOffset barStart)
 	{
 		var timeEt = MarketTime.ToEt(barStart).TimeOfDay;

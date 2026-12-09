@@ -109,7 +109,7 @@ internal static class TimeDecayGridBuilder
 		// point of --theoretical: model vs market-anchored, consistently across BOTH the grid and the headline.
 		if (!opts.Theoretical && opts.OptionQuotes != null && underlyingPrice.HasValue)
 		{
-			// The basis is measured AT the market spot the mids were struck at, never at the nearest grid row: under --spot / --overnight the
+			// The basis is measured AT the market spot the mids were struck at, never at the nearest grid row: under --spot / --extended the
 			// rows are built around the override, the market spot is no row, and a row's offset × delta leaked into every alive cell as if it
 			// were the market's premium over the model (an alive long beside an expired short kept it, inflating the At Exp column).
 			var anchorSpot = underlyingPrice.Value;
@@ -231,7 +231,7 @@ internal static class TimeDecayGridBuilder
 		// subtracted while the leg has time value; expired legs stay true intrinsic. Theoretical mode = pure model.
 		if (!opts.Theoretical && opts.OptionQuotes != null && underlyingPrice.HasValue)
 		{
-			// The basis is measured AT the market spot the mids were struck at, never at the nearest grid row: under --spot / --overnight the
+			// The basis is measured AT the market spot the mids were struck at, never at the nearest grid row: under --spot / --extended the
 			// rows are built around the override, the market spot is no row, and a row's offset × delta leaked into every alive cell as if it
 			// were the market's premium over the model (an alive long beside an expired short kept it, inflating the At Exp column).
 			var anchorSpot = underlyingPrice.Value;

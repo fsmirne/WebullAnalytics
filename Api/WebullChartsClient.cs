@@ -78,7 +78,7 @@ internal static class WebullChartsClient
 	///
 	/// <paramref name="includeExtended"/>=true requests pre/post-market bars where the symbol supports
 	/// them; cash indexes (SPX, NDX) ignore this and return only RTH. ETFs and single names honor it.
-	/// <paramref name="includeOvernight"/>=true also requests the overnight session (20:00–04:00 ET) where the
+	/// <paramref name="includeOvernight"/>=true also requests the overnight session (after the 20:00 ET post-market close, up to 04:00) where the
 	/// symbol trades in it; without it the endpoint stops at the 20:00 ET post-market close.</summary>
 	public static async Task<IReadOnlyList<MinuteBar>> FetchIntradayBarsAsync(
 		ApiConfig config,

@@ -53,13 +53,13 @@ internal readonly record struct AsOf(AsOfKind Kind, DateTime Et)
 	}
 
 	/// <summary>Validates a --date value for a command: <c>fill</c> / <c>proposal</c> only where that is the <paramref name="source"/> being
-	/// analyzed, and no --spot/--extended/--overnight at a past instant (its spot is the stored market's). Null when valid.</summary>
-	internal static string? Validate(string? text, AsOfKind? source, string? spot, SpotSession session = SpotSession.Regular)
+	/// analyzed, and no --spot/--extended at a past instant (its spot is the stored market's). Null when valid.</summary>
+	internal static string? Validate(string? text, AsOfKind? source, string? spot, bool extended = false)
 	{
 		if (!TryParse(text, out var value, out var error)) return error;
 		if (value.Kind is AsOfKind.Fill or AsOfKind.Proposal && value.Kind != source) return $"--date {value} needs --{value}";
 		if (value.IsPast && !string.IsNullOrEmpty(spot)) return "--spot doesn't apply at a past --date: the spot is the stored market's at that instant";
-		if (value.IsPast && session.Flag() is { } flag) return $"{flag} doesn't apply at a past --date: the spot is the stored market's at that instant";
+		if (value.IsPast && extended) return "--extended doesn't apply at a past --date: the spot is the stored market's at that instant";
 		return null;
 	}
 

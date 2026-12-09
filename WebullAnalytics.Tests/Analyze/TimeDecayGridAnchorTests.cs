@@ -6,7 +6,7 @@ using Xunit;
 namespace WebullAnalytics.Tests.Analyze;
 
 /// <summary>The market-anchored grid's per-leg basis (model − mid) is a property of the market the mids were struck in, so it must not move
-/// with a --spot / --overnight override. The regression: the basis was measured at the grid row nearest the market spot, and under an
+/// with a --spot / --extended override. The regression: the basis was measured at the grid row nearest the market spot, and under an
 /// override the rows are built around the override, so the market spot was no row and the row's offset × delta leaked into the basis. An
 /// alive long beside an expired short kept that leak in the At Exp column: a 702C/705C diagonal valued from SPY $716.89 at a $727 override
 /// read $0.90/share rich there, so the grid disagreed with the panel's own break-even. Without an override the market spot is a row and the basis was always exact.</summary>

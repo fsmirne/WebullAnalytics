@@ -30,16 +30,8 @@ internal abstract class AnalyzeBaseSettings : CommandSettings
 
 	[CommandOption("--extended")]
 	[DefaultValue(false)]
-	[Description("Project at the latest extended-hours (pre/post-market) underlying spot while keeping IV calibration at the regular-session close. Explicit --spot entries win per ticker.")]
+	[Description("Project at the latest off-hours underlying spot while keeping IV calibration at the regular-session close: the pre/post-market price, or after the 20:00 ET close the last 5 minutes' VWAP of the overnight session from Webull's tape (SPY-scaled for the SPX family) where the ticker trades in it. Explicit --spot entries win per ticker.")]
 	public bool Extended { get; set; }
-
-	[CommandOption("--overnight")]
-	[DefaultValue(false)]
-	[Description("Project at the latest overnight-session (20:00–04:00 ET) underlying price from Webull's tape (SPY-scaled for the SPX family) while keeping IV calibration at the regular-session close. In-memory only; a ticker with no overnight print keeps its regular spot. Explicit --spot entries win per ticker.")]
-	public bool Overnight { get; set; }
-
-	/// <summary>The live session --extended / --overnight select (validated mutually exclusive).</summary>
-	internal SpotSession SpotSession => SpotSessionOptions.From(Extended, Overnight).Session;
 
 	[CommandOption("--vendor <VENDOR>")]
 	[Description("Live option-chain quote vendor: 'webull' (sniffed-session chain) or 'schwab' (chains-API NBBO; needs `wa schwab login`). When omitted, the top-level `vendor` in config.json applies (default webull). Overrides it for this run.")]
@@ -88,9 +80,7 @@ internal abstract class AnalyzeBaseSettings : CommandSettings
 
 	public override ValidationResult Validate()
 	{
-		if (SpotSessionOptions.From(Extended, Overnight).Error is { } sessionError)
-			return ValidationResult.Error(sessionError);
-		if (AsOf.Validate(Date, SourceInstant, Spot, SpotSession) is { } dateError)
+		if (AsOf.Validate(Date, SourceInstant, Spot, Extended) is { } dateError)
 			return ValidationResult.Error(dateError);
 
 		var format = OutputFormat.ToLowerInvariant();

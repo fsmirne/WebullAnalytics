@@ -64,7 +64,7 @@ internal static class TradeComparison
 	private sealed record TickerScoring(decimal Spot, IReadOnlyDictionary<string, OptionContractQuote> Quotes, DateTime AsOf, DateTime QuoteAsOf, AnalyzeRiskCommand.OpenerScoringInputs Inputs);
 
 	/// <summary>Anchors exactly as analyze risk: live = scored as of now on quotes struck at the observation instant, the forming minute bar
-	/// included; a past --date = both at that instant, the forming bar excluded. A --spot / --extended / --overnight override re-marks the
+	/// included; a past --date = both at that instant, the forming bar excluded. A --spot / --extended override re-marks the
 	/// board to that spot first (<see cref="AnalyzeCommon.RemarkToSpots"/>), so the scorer reads mids consistent with the spot it scores at.
 	/// A ticker without a spot or chain gets no scoring (its POP/EV show blank).</summary>
 	private static async Task<Dictionary<string, TickerScoring>> LoadScoringAsync(IReadOnlyList<string> tickers, AnalysisOptions opts, GridSettings settings, CancellationToken cancellation)
