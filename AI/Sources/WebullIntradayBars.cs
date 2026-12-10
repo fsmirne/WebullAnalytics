@@ -95,8 +95,8 @@ internal static class WebullIntradayBars
 	private const int OvernightFetchCount = 15;
 
 	/// <summary>True when a bar stamped <paramref name="barStart"/> falls outside the 04:00–20:00 ET pre/post-market day: the overnight session.
-	/// It trades 21:00–04:00 ET on exchanges and the SIP since 2026-12-06 (23/5); before that Webull's overnight venue traded from 20:00, and the
-	/// historical query-mini tape (always overnight=1) carries those bars, so the boundary stays at the post-market close.</summary>
+	/// Webull's chart tape carries overnight bars from the 20:00 ET post-market close (still so after 23/5 began on 2026-12-06, when exchanges and the
+	/// SIP joined at 21:00), and so does the historical query-mini tape (always overnight=1), so the boundary is the post-market close.</summary>
 	internal static bool IsOvernightSession(DateTimeOffset barStart)
 	{
 		var timeEt = MarketTime.ToEt(barStart).TimeOfDay;

@@ -450,7 +450,7 @@ internal static class AnalyzeCommon
 	/// <summary>Resolves the latest off-hours spot price for each ticker in <paramref name="tickers"/>. After the 20:00 ET post-market close, a
 	/// ticker trading in the overnight session takes the VWAP of its last minutes of overnight tape from Webull's charts, whatever the vendor
 	/// (Schwab's extended price stops at the post-market close; see <see cref="WebullIntradayBars.FetchOvernightSpotAsync"/>); one that isn't
-	/// (the 20:00–21:00 gap, Friday night to Sunday 21:00, or a symbol with no overnight trading) falls through to the pre/post-market price.
+	/// (Friday night until the Sunday overnight open, or a symbol with no overnight trading) falls through to the pre/post-market price.
 	/// On Schwab, non-index tickers read the extended-hours <c>underlyingPrice</c> already captured by the chain fetch (zero
 	/// extra round-trips). On Webull — and for SPX-family cash indexes (<c>SPXW</c>/<c>SPX</c>/<c>XSP</c>) on either vendor,
 	/// which have no extended-hours index print of their own — pulls the latest extended-hours 1-minute bar via
