@@ -65,10 +65,12 @@ set -uo pipefail
 #   --tickers 'SPY:60 ...'  scope the quotes/ohlcv roots (per-ticker DTE)
 #   --oi-tickers 'SPY ...'  scope the OI roots (bare names, no DTE — see the OI_TICKERS comment below for
 #                           why). Default: the traded roots plus SPX, the untraded legacy monthly root
-#                           whose OI/IV is needed to fix SPXW GEX on monthly expiries
+#                           whose OI/IV is needed to fix SPXW GEX on monthly expiries. GME is in the OI,
+#                           history and clock defaults but not --tickers: a live GME position needs its daily
+#                           data and trading-time clock current, not minute NBBO
 #   --verify 'SPY ...'      scope the verify roots
 #   --history-tickers 'SPY ...'   scope the `wa ai history` step roots
-#   --clock-tickers 'SPY ...'     scope the `wa data clock` step roots (default SPXW SPY; other roots already in
+#   --clock-tickers 'SPY ...'     scope the `wa data clock` step roots (default SPXW SPY GME; other roots already in
 #                                 the clock store, e.g. a one-off AAPL seed, are left alone)
 #   --steps history,quotes,oi,verify   which steps to run (comma/space list; default all four). Kept
 #                                       byte-identical to daily_backfill.ps1 -Steps.
@@ -121,14 +123,14 @@ TICKERS="${CLI_TICKERS:-${BACKFILL_TICKERS:-SPXW:0 SPY:60}}"   # quotes + ohlcv 
 VERIFY="${CLI_VERIFY:-${BACKFILL_VERIFY:-SPXW SPY}}"                 # verify (bare names, no DTE)
 # Clock roots are named explicitly: a bare `wa data clock` refreshes EVERY root in the clock store, which would
 # keep re-seeding/refitting any root seeded once by hand (e.g. AAPL).
-CLOCK_TICKERS="${CLI_CLOCK:-${BACKFILL_CLOCK_TICKERS:-SPXW SPY}}"    # clock (bare names, no DTE)
+CLOCK_TICKERS="${CLI_CLOCK:-${BACKFILL_CLOCK_TICKERS:-SPXW SPY GME}}"    # clock (bare names, no DTE)
 # OI is a daily-snapshot instrument (one full-chain capture/day, not a DTE-windowed pull like quotes/ohlcv):
 # `wa data backfill oi` takes bare names and one global --dte across every ticker passed.
 # SPX (legacy AM-settled root) is included but untraded: on a standard-monthly (3rd Friday) expiry real open
 # interest splits across SPX and SPXW (see ParsingHelpers.AggregationRoots) — without SPX's OI backfilled
 # too, GEX/max-pain/strike-ladder factors only ever see half that date's book. No minute-NBBO quotes/ohlcv
 # pull for it — OI (+ the EOD-solved IV alongside it) is all ComputeGex needs.
-OI_TICKERS="${CLI_OI_TICKERS:-${BACKFILL_OI_TICKERS:-SPXW SPY SPX}}"   # bare names, no DTE
+OI_TICKERS="${CLI_OI_TICKERS:-${BACKFILL_OI_TICKERS:-SPXW SPY SPX GME}}"   # bare names, no DTE
 CONC=2
 
 # Resolve the wa executable — install.sh/.bat publish it alongside this script in the install dir
@@ -147,7 +149,7 @@ has_step() { case " $STEPS " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 # ThetaData pull so downstream stores have fresh underlying history to lean on. Scope roots with
 # --history-tickers / BACKFILL_HISTORY_TICKERS; drop the step via --steps (omit 'history' from the list).
 if has_step history; then
-  HISTORY_TICKERS="${CLI_HISTORY:-${BACKFILL_HISTORY_TICKERS:-SPY SPXW}}"
+  HISTORY_TICKERS="${CLI_HISTORY:-${BACKFILL_HISTORY_TICKERS:-SPY SPXW GME}}"
 else
   HISTORY_TICKERS=""
 fi

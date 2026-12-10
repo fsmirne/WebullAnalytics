@@ -44,13 +44,14 @@
 	Scope the OI roots (bare names, no DTE — OI is a daily full-chain snapshot, not DTE-windowed like
 	quotes/ohlcv, so `wa data backfill oi` takes bare names and one global --dte). Default
 	= the traded roots plus SPX, the untraded legacy monthly root whose OI/IV is needed to fix SPXW GEX
-	on monthly expiries.
+	on monthly expiries. GME is in the OI, history and clock defaults but not the quotes/ohlcv set: a live GME
+	position needs its daily data and trading-time clock current, not minute NBBO.
 
 .PARAMETER HistoryTickers
-	Scope the `wa ai history` step (bare names, no DTE). Default = SPY SPXW.
+	Scope the `wa ai history` step (bare names, no DTE). Default = SPY SPXW GME.
 
 .PARAMETER ClockTickers
-	Scope the `wa data clock` step (bare names, no DTE). Default = SPXW SPY. Other roots already in the clock
+	Scope the `wa data clock` step (bare names, no DTE). Default = SPXW SPY GME. Other roots already in the clock
 	store (e.g. a one-off AAPL seed) are left alone.
 
 .PARAMETER Steps
@@ -120,7 +121,7 @@ if (-not $Tickers -or $Tickers.Count -eq 0) {
 # minute-NBBO quotes/ohlcv pull for it - OI (+ the EOD-solved IV alongside it) is all ComputeGex needs.
 if (-not $OiTickers -or $OiTickers.Count -eq 0) {
 	if ($env:BACKFILL_OI_TICKERS) { $OiTickers = $env:BACKFILL_OI_TICKERS -split '\s+' }
-	else { $OiTickers = @('SPXW','SPY','SPX') }
+	else { $OiTickers = @('SPXW','SPY','SPX','GME') }
 }
 if (-not $Verify -or $Verify.Count -eq 0) {
 	if ($env:BACKFILL_VERIFY) { $Verify = $env:BACKFILL_VERIFY -split '\s+' }
@@ -130,7 +131,7 @@ if (-not $Verify -or $Verify.Count -eq 0) {
 # keep re-seeding/refitting any root seeded once by hand (e.g. AAPL).
 if (-not $ClockTickers -or $ClockTickers.Count -eq 0) {
 	if ($env:BACKFILL_CLOCK_TICKERS) { $ClockTickers = $env:BACKFILL_CLOCK_TICKERS -split '\s+' }
-	else { $ClockTickers = @('SPXW','SPY') }
+	else { $ClockTickers = @('SPXW','SPY','GME') }
 }
 
 # --- Step selection (default all six; identical semantics to daily_backfill.sh --steps). --------------------
@@ -149,7 +150,7 @@ if (-not (Has-Step 'history')) {
 } elseif ($env:BACKFILL_HISTORY_TICKERS) {
 	$HistoryList = $env:BACKFILL_HISTORY_TICKERS -split '\s+'
 } else {
-	$HistoryList = @('SPY','SPXW')
+	$HistoryList = @('SPY','SPXW','GME')
 }
 
 # --- Resolve the wa executable (published alongside this script by install.bat; else PATH). ------------------
