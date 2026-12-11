@@ -10,9 +10,9 @@ namespace WebullAnalytics.AI.Sources;
 internal sealed record RecordedChain(DateTime FetchedAtEt, decimal? Spot, IReadOnlyList<OptionContractQuote> Quotes);
 
 /// <summary>
-/// The live vendor's option chains, recorded as the watch and scan fetch them, keyed by the decision instant they were fetched for
+/// The live vendor's option chains, recorded as the watch fetches them, keyed by the decision instant they were fetched for
 /// (<c>data/live.db</c>). History comes from ThetaData, whose books can differ from the live vendor's on the same instant (a wide
-/// opening-minute book: SPY 729P 15.07/17.12 at Schwab vs 16.80/18.55 in quotes.db on 2026-12-08 09:31), so a backtest can never show
+/// opening-minute book: SPY 729P 15.07/17.12 at Schwab vs 16.80/18.55 in history.db on 2026-12-08 09:31), so a backtest can never show
 /// what live saw. These recordings can: replayed through <see cref="LiveQuoteSource"/> they give the engine live's exact inputs.
 /// A separate file from quotes.db, so the two vendors never mix.
 ///
@@ -43,6 +43,15 @@ internal sealed class LiveBookStore : IAsyncDisposable
 
 	/// <summary>The store at <c>data/live.db</c>.</summary>
 	internal static LiveBookStore Default() => new(Program.ResolvePath("data/live.db"));
+
+	/// <summary>True for a decision instant a replay can decide at: a minute boundary of an open session's decision window, from the first closed
+	/// regular-hours bar (<see cref="WatchClock.FirstDecisionEt"/>, 09:31) to the close (13:00 on a half-day). Books fetched at any other instant (a 5 s
+	/// management slot, a pre-market or overnight tick) are never read back, so they are not recorded.</summary>
+	internal static bool Replayable(DateTime instantEt)
+	{
+		var time = instantEt.TimeOfDay;
+		return time.Ticks % TimeSpan.TicksPerMinute == 0 && MarketCalendar.IsOpen(instantEt.Date) && time >= WatchClock.FirstDecisionEt && time <= MarketCalendar.CloseTimeEt(instantEt.Date);
+	}
 
 	/// <summary>Queues a fetched chain for writing and returns at once.</summary>
 	internal void Enqueue(DateTime instantEt, string vendor, string root, DateOnly from, DateOnly to, RecordedChain chain)

@@ -33,6 +33,19 @@ public class LiveBookStoreTests : IDisposable
 		foreach (var f in fetches) store.Enqueue(Instant, "schwab", "SPY", f.From, f.To, f.Chain);
 	}
 
+	[Theory]
+	[InlineData("2026-12-11 09:31:00", true)]    // the first closed regular-hours bar
+	[InlineData("2026-12-11 16:00:00", true)]    // the close
+	[InlineData("2026-12-11 09:30:00", false)]   // no closed session bar yet
+	[InlineData("2026-12-11 16:01:00", false)]   // after the close
+	[InlineData("2026-12-11 23:30:00", false)]   // overnight
+	[InlineData("2026-12-11 10:15:05", false)]   // a 5 s management slot
+	[InlineData("2026-12-12 10:15:00", false)]   // Saturday
+	[InlineData("2026-12-24 13:00:00", true)]    // a half-day's close
+	[InlineData("2026-12-24 13:01:00", false)]   // after a half-day's close
+	public void OnlyInstantsAReplayDecidesAt_AreRecorded(string instantEt, bool recorded)
+		=> Assert.Equal(recorded, LiveBookStore.Replayable(DateTime.Parse(instantEt, System.Globalization.CultureInfo.InvariantCulture)));
+
 	[Fact]
 	public async Task ARecordedChain_ReadsBackAsFetched()
 	{

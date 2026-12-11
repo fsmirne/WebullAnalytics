@@ -1280,7 +1280,7 @@ How they're filled:
 
 Live books are kept apart from history:
 
-- **`data/live.db`** — every Schwab chain `wa ai watch` and `wa ai scan` fetched at a minute-boundary decision instant, exactly as the vendor returned it (bid/ask/sizes, OI, volume, vendor IV, quote time). Never mixed into `history.db`: the two vendors' books can differ on the same instant (a wide opening-minute book), so live's decisions are replayed on the books live actually saw.
+- **`data/live.db`** — every Schwab chain `wa ai watch` fetched at a decision instant a replay can use (a minute boundary from 09:31 to the close), exactly as the vendor returned it (bid/ask/sizes, OI, volume, vendor IV, quote time). Never mixed into `history.db`: the two vendors' books can differ on the same instant (a wide opening-minute book), so live's decisions are replayed on the books live actually saw.
 
 > The old `wa options` subsystem (discover / backfill / audit / chain / reprice), the per-expiry CSV quote store, and the massive.com option-bar catalog were all retired with the move to real NBBO in SQLite. massive remains only as an underlying intraday-tape source (see the AI history section).
 
@@ -1324,7 +1324,7 @@ Backups default to **settings-only** (a full backup is opt-in via `--full`). Wit
 
 ### Schwab Command
 
-Authenticates the Schwab chains API, which serves as an alternate live option-quote source (`--vendor schwab` on `report` / `analyze` / `ai scan` / `ai watch`) and as the vendor whose chains the watch and scan record to `data/live.db`. Credentials live in `api-config.json`.
+Authenticates the Schwab chains API, which serves as an alternate live option-quote source (`--vendor schwab` on `report` / `analyze` / `ai scan` / `ai watch`) and as the vendor whose chains the watch records to `data/live.db`. Credentials live in `api-config.json`.
 
 ```bash
 # Three-legged OAuth: prints the authorize URL, takes the pasted post-login redirect URL,

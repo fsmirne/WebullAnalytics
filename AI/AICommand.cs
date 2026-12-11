@@ -440,8 +440,8 @@ internal sealed class AIScanCommand : AsyncCommand<AIScanSettings>
 		AIContext.ConfigureRawQuoteDump(settings.Dump);
 		var vendor = LiveQuoteSource.ResolveVendor(settings.Vendor);
 		var positions = AIContext.BuildLivePositionSource(config, settings.Account);
-		await using var books = LiveBookStore.Default();
-		var quotes = AIContext.BuildLiveQuoteSource(vendor, books);
+		// A scan's books are not recorded: verify and --replay read only the watch's records.
+		var quotes = AIContext.BuildLiveQuoteSource(vendor);
 		AnsiConsole.MarkupLine($"[dim]quote source: {LiveQuoteSource.VendorName(vendor)}[/]");
 
 			// A scan decides at the minute boundary it runs in (its decision instant), as a watch tick decides at its slot.

@@ -165,13 +165,13 @@ internal sealed class LiveQuoteSource : IQuoteSource
 	}
 
 	/// <summary>One live Schwab chain over <paramref name="root"/>'s window, stamped when it returned, and queued to the recorder (when set) under
-	/// the decision instant <paramref name="asOf"/> it was fetched for. Only minute-boundary instants are recorded: a replay decides on the
-	/// backtest's minute grid, so a 5 s management slot's books could never be replayed and would multiply the store twelvefold.</summary>
+	/// the decision instant <paramref name="asOf"/> it was fetched for. Only instants a replay can decide at are recorded (<see cref="LiveBookStore.Replayable"/>):
+	/// a 5 s management slot's books, or an off-hours tick's frozen book, could never be replayed.</summary>
 	private async Task<RecordedChain> FetchSchwabChainAsync(string token, DateTime asOf, string root, DateOnly from, DateOnly to, CancellationToken cancellation)
 	{
 		var (spot, quotes) = await SchwabOptionsClient.FetchChainAsync(token, root, from, to, cancellation, strikeCount: 0);
 		var chain = new RecordedChain(MarketTime.NowEt(), spot, quotes);
-		if (asOf.TimeOfDay.Ticks % TimeSpan.TicksPerMinute == 0)
+		if (LiveBookStore.Replayable(asOf))
 			_recorder?.Enqueue(asOf, VendorName(QuoteVendor.Schwab), root, from, to, chain);
 		return chain;
 	}
