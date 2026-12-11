@@ -283,32 +283,13 @@ internal static class YahooCalendarClient
 		}
 	}
 
-	/// <summary>Parses a Yahoo chart <c>events=div</c> body into the projected next dividend. Public for
-	/// testing without a live network. Returns null on missing/malformed payload or a non-payer. The next
-	/// ex-date is projected from the most recent historical ex-date by the median dividend spacing; the
-	/// amount is the most recent actual dividend.</summary>
+	/// <summary>Parses a Yahoo chart <c>events=div</c> body into the next dividend going ex on or after <paramref name="asOf"/>, by
+	/// <see cref="Pricing.DividendProjection"/>: the most recent actual one if it has not passed, else the projected one. Public for testing
+	/// without a live network. Returns null on a missing/malformed payload or a non-payer.</summary>
 	internal static (DateTime ExDate, decimal Amount)? ParseNextDividendFromChart(string json, DateTime asOf)
 	{
-		var history = ParseDividendHistory(json);
-		if (history.Count == 0) return null;
-
-		var lastEx = history[^1].Date;
-		var amount = history[^1].Amount;
-
-		// Median spacing between consecutive ex-dates (days); default to a quarter when only one is known.
-		var interval = 91;
-		if (history.Count >= 2)
-		{
-			var gaps = new List<int>();
-			for (int i = 1; i < history.Count; i++) gaps.Add((int)(history[i].Date - history[i - 1].Date).TotalDays);
-			gaps.Sort();
-			interval = Math.Max(1, gaps[gaps.Count / 2]);
-		}
-
-		// Project forward to the first ex-date on/after asOf. Guard bounds the loop if interval is tiny.
-		var next = lastEx;
-		for (var guard = 0; next < asOf.Date && guard < 40; guard++) next = next.AddDays(interval);
-		return (next, amount);
+		var next = Pricing.DividendProjection.WithProjection(ParseDividendHistoryFromChart(json)).FirstOrDefault(d => d.ExDate.Date >= asOf.Date);
+		return next == null ? null : (next.ExDate, next.Amount);
 	}
 
 	/// <summary>Parses a Yahoo chart <c>events=div</c> body into the full historical schedule of ACTUAL

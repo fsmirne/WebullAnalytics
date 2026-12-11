@@ -75,15 +75,17 @@ internal sealed class HistoricalDividendCache
 		return result;
 	}
 
-	/// <summary>Builds the root → schedule map consumed by <see cref="BacktestQuoteSource"/>. Roots with no
-	/// known dividends are simply absent (the pricer then leaves their legs unadjusted).</summary>
+	/// <summary>Builds the root → schedule map the backtest's pricer and opener read: each root's actual history followed by the payments
+	/// <see cref="Pricing.DividendProjection"/> implies (the rule live's event calendar falls back to), so a day after the last actual ex-date
+	/// still prices the next one.
+	/// Roots with no known dividends are simply absent (the pricer then leaves their legs unadjusted).</summary>
 	public async Task<IReadOnlyDictionary<string, IReadOnlyList<DividendEvent>>> BuildScheduleMapAsync(IEnumerable<string> tickers, CancellationToken cancellation)
 	{
 		var map = new Dictionary<string, IReadOnlyList<DividendEvent>>(StringComparer.OrdinalIgnoreCase);
 		foreach (var ticker in tickers.Distinct(StringComparer.OrdinalIgnoreCase))
 		{
 			var schedule = await GetAsync(ticker, cancellation);
-			if (schedule.Count > 0) map[ticker] = schedule;
+			if (schedule.Count > 0) map[ticker] = Pricing.DividendProjection.WithProjection(schedule);
 		}
 		return map;
 	}

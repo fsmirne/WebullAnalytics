@@ -80,4 +80,15 @@ public class HistoricalDividendCacheTests : IDisposable
 		Assert.True(map.ContainsKey("SPY"));
 		Assert.False(map.ContainsKey("SPXW")); // index root → absent → pricer leaves it unadjusted
 	}
+
+	[Fact]
+	public async Task BuildScheduleMap_ExtendsEachRootWithItsProjectedPayments()
+	{
+		var cache = new HistoricalDividendCache(_tmpDir, (_, _) => Task.FromResult(Schedule((2026, 6, 18, 1.90m), (2026, 9, 18, 1.89m))), offline: false);
+
+		var spy = (await cache.BuildScheduleMapAsync(new[] { "SPY" }, CancellationToken.None))["SPY"];
+
+		// Without the projection, a backtest day after 09-18 would price no dividend at all on legs past December's ex-date.
+		Assert.Contains(spy, d => d.ExDate > new DateTime(2026, 9, 18) && d.Amount == 1.89m);
+	}
 }
