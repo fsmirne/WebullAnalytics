@@ -323,8 +323,10 @@ public static class BreakEvenAnalyzer
 		if (!maxLoss.HasValue)
 			maxLoss = Math.Abs(ladder.Min(p => p.PnL));
 
-		var maxProfitPrice = OptionMath.FindPriceAtPnL(ladder, ladder.Max(p => p.PnL), spot);
-		var maxLossPrice = OptionMath.FindPriceAtPnL(ladder, ladder.Min(p => p.PnL), spot);
+		// The price shown beside each extreme is where the ladder reaches the value reported, not the ladder's own extreme: an analytic
+		// max loss (an inverted diagonal's debit plus strike gap, realized only on assignment) is reached at no ladder price, so it gets none.
+		var maxProfitPrice = OptionMath.FindPriceAtPnL(ladder, maxProfit.Value, spot);
+		var maxLossPrice = OptionMath.FindPriceAtPnL(ladder, -maxLoss.Value, spot);
 
 		ladder.Reverse();
 		var chartData = OptionMath.BuildChartData(notablePrices, step, pnlFunc, valueAt);
