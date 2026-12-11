@@ -36,9 +36,13 @@ public class QuotesQuoteSourceMonthlyRootMergeTests : IDisposable
 	{
 		var dbPath = WriteRawStore((SpxwLeg, StrikeMilli: 7700000, BidTicks: 10000, AskTicks: 10200));
 		var oiDir = Path.Combine(_tmpDir, "oi");
+		// The day's own snapshot carries the OI; IV comes from the prior session's (the day's own was solved at its close).
+		WriteOiSnapshot(oiDir, "SPX", MonthlyExpiry.AddDays(-1),
+			(SpxSiblingInBand, Oi: 18000, Iv: 0.15m),
+			(SpxSiblingOutOfBand, Oi: 18000, Iv: 0.15m));
 		WriteOiSnapshot(oiDir, "SPX", MonthlyExpiry,
-			(SpxSiblingInBand, Oi: 20000, Iv: 0.15m),
-			(SpxSiblingOutOfBand, Oi: 20000, Iv: 0.15m));
+			(SpxSiblingInBand, Oi: 20000, Iv: 0.40m),
+			(SpxSiblingOutOfBand, Oi: 20000, Iv: 0.40m));
 
 		var store = new QuoteStoreCache(dbPath);
 		var (bars, iv) = BuildCaches(spot: 7673.73m);
@@ -122,7 +126,7 @@ public class QuotesQuoteSourceMonthlyRootMergeTests : IDisposable
 		var dir = Path.Combine(oiDir, root);
 		Directory.CreateDirectory(dir);
 		var opts = string.Join(",", contracts.Select(c => $"{{\"symbol\":\"{c.Symbol}\",\"openInterest\":{c.Oi},\"iv\":{c.Iv}}}"));
-		var line = $"{{\"tsEt\":\"{date:yyyy-MM-dd}T09:30:00-05:00\",\"options\":[{opts}]}}";
+		var line = $"{{\"tsEt\":\"{date:yyyy-MM-dd}T16:00:00-04:00\",\"options\":[{opts}]}}";
 		File.WriteAllText(Path.Combine(dir, $"{date:yyyy-MM-dd}.jsonl"), line + "\n");
 	}
 }

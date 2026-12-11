@@ -589,18 +589,11 @@ internal sealed class AnalyzeGexCommand : AsyncCommand<AnalyzeGexSettings>
 		return (null, null);
 	}
 
-	/// <summary>Loads a historical day's chain from a data/oi snapshot (the per-day full-chain JSONL written by
-	/// the ThetaData backfill, or the retired wa-scraper) into (spot, quotes) — OI + IV inlined for every contract, so the
-	/// GEX heatmap computes off real captured data with no live fetch. Picks the first RTH (≥09:30 ET) record,
-	/// else the first line.</summary>
-	/// <summary>One data/oi snapshot record: underlying spot, the record's ET timestamp (16:00 for a backfilled EOD file, the
-	/// capture time for one the retired wa-scraper wrote) and the chain. Deconstructs to (Spot, Quotes) for the callers that need only those.</summary>
-	internal sealed record OiSnapshot(decimal? Spot, DateTime? TsEt, Dictionary<string, OptionContractQuote> Quotes)
+	/// <summary>One data/oi snapshot record: underlying spot and the chain, struck at the session's 16:00 close. Deconstructs to (Spot, Quotes).</summary>
+	internal sealed record OiSnapshot(decimal? Spot, Dictionary<string, OptionContractQuote> Quotes)
 	{
-		public void Deconstruct(out decimal? spot, out Dictionary<string, OptionContractQuote> quotes) => (spot, quotes) = (Spot, Quotes);
-
-		/// <summary>The instant the snapshot's book was struck: its own stamp, else <paramref name="day"/>'s 16:00 close.</summary>
-		public DateTime AsOf(DateTime day) => TsEt ?? day.Date + AnalyzeGexSettings.RthClose;
+		/// <summary>The instant the snapshot's book was struck: <paramref name="day"/>'s 16:00 close.</summary>
+		public DateTime AsOf(DateTime day) => day.Date + AnalyzeGexSettings.RthClose;
 
 		/// <summary>A snapshot contract's IV as of the snapshot itself — its spot, its instant, GexMatrix's day-floored clock — through
 		/// <see cref="OptionMath.QuoteIv"/>. Null without a spot, or when the contract's book yields none.</summary>
@@ -629,25 +622,16 @@ internal sealed class AnalyzeGexCommand : AsyncCommand<AnalyzeGexSettings>
 		return !anyOi || anyLater;
 	}
 
+	/// <summary>Loads a historical day's chain from its data/oi snapshot (the per-day full-chain record <c>wa data backfill oi</c> writes) into
+	/// (spot, quotes) — OI + IV inlined for every contract, so the GEX heatmap computes off real captured data with no live fetch.</summary>
 	internal static OiSnapshot LoadOiSnapshot(string path)
 	{
 		var quotes = new Dictionary<string, OptionContractQuote>(StringComparer.OrdinalIgnoreCase);
-		string? chosen = null, firstAny = null;
-		foreach (var line in File.ReadLines(path))
-		{
-			if (string.IsNullOrWhiteSpace(line)) continue;
-			firstAny ??= line;
-			using var probe = JsonDocument.Parse(line);
-			if (probe.RootElement.TryGetProperty("tsEt", out var ts) && DateTime.TryParse(ts.GetString(), out var et)
-				&& et.TimeOfDay >= new TimeSpan(9, 30, 0)) { chosen = line; break; }
-		}
-		chosen ??= firstAny;
-		if (chosen == null) return new OiSnapshot(null, null, quotes);
+		if (File.ReadLines(path).FirstOrDefault(l => !string.IsNullOrWhiteSpace(l)) is not string record) return new OiSnapshot(null, quotes);
 
-		using var doc = JsonDocument.Parse(chosen);
+		using var doc = JsonDocument.Parse(record);
 		var root = doc.RootElement;
 		decimal? spot = root.TryGetProperty("underlyingPrice", out var sp) && sp.ValueKind == JsonValueKind.Number ? sp.GetDecimal() : null;
-		DateTime? tsEt = root.TryGetProperty("tsEt", out var tsEl) && DateTimeOffset.TryParse(tsEl.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var tsOff) ? tsOff.DateTime : null;
 		if (root.TryGetProperty("options", out var opts) && opts.ValueKind == JsonValueKind.Array)
 			foreach (var o in opts.EnumerateArray())
 			{
@@ -659,7 +643,7 @@ internal sealed class AnalyzeGexCommand : AsyncCommand<AnalyzeGexSettings>
 					Change: null, PercentChange: null, Volume: Lng("volume"), OpenInterest: Lng("openInterest"),
 					ImpliedVolatility: Dec("iv"), HistoricalVolatility: Dec("hv"));
 			}
-		return new OiSnapshot(spot, tsEt, quotes);
+		return new OiSnapshot(spot, quotes);
 	}
 
 	/// <summary>--exante: replaces every mapped-expiry contract's IV with its IV in the prior trading day's snapshot, as of that snapshot
