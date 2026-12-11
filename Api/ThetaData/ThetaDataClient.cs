@@ -71,7 +71,7 @@ internal sealed class ThetaDataClient : IDisposable
 		_stub = new BetaThetaTerminal.BetaThetaTerminalClient(_channel);
 	}
 
-	/// <summary>The creds file the Python backfill uses: THETADATA_CREDENTIALS_FILE, else data/creds.txt (email line 1, password line 2).</summary>
+	/// <summary>The ThetaData credentials file: THETADATA_CREDENTIALS_FILE, else data/creds.txt (email line 1, password line 2).</summary>
 	internal static string DefaultCredsPath() => Environment.GetEnvironmentVariable("THETADATA_CREDENTIALS_FILE") is { Length: > 0 } path ? path : Program.ResolvePath("data/creds.txt");
 
 	/// <summary>Whether a ThetaData login is configured at <paramref name="credsPath"/> — ThetaData is optional, and paths that merely fall back to it
