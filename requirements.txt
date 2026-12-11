@@ -1,5 +1,5 @@
-# Python dependencies for the ThetaData backfill + SQLite importer
-# (scripts/backfill_thetadata.py, scripts/import_quotes_sqlite.py). Python 3.12+.
+# Python dependencies for scripts/thetadata_proto_extract.py, which extracts the ThetaData protobuf
+# definitions the C# client (Api/ThetaData) is generated from, plus the research scripts. Python 3.12+.
 #
 # Install:  python -m pip install -r requirements.txt
 #

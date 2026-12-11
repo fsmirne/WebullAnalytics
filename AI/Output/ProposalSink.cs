@@ -35,22 +35,24 @@ internal sealed class ProposalSink
 		Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
 	}
 
-	public void Emit(ManagementProposal p, bool isRepeat)
+	/// <param name="asOf">The decision instant the rule was evaluated at (<see cref="EvaluationContext.Now"/>).</param>
+	public void Emit(ManagementProposal p, bool isRepeat, DateTime asOf)
 	{
-		WriteJsonl(p);
+		WriteJsonl(p, asOf);
 		WriteConsole(p, isRepeat);
 	}
 
-	private void WriteJsonl(ManagementProposal p) => WebullAnalytics.IO.SharedFileAppender.AppendLine(_path, SerializeRecord(p, _mode, _strategy));
+	private void WriteJsonl(ManagementProposal p, DateTime asOf) => WebullAnalytics.IO.SharedFileAppender.AppendLine(_path, SerializeRecord(p, asOf, _mode, _strategy));
 
 	/// <summary>Serializes one management proposal to its JSONL line. Pure (no I/O) so it's unit-testable
 	/// without touching the filesystem; the sink wraps it with the append writer.</summary>
-	internal static string SerializeRecord(ManagementProposal p, string mode, string strategy = "")
+	internal static string SerializeRecord(ManagementProposal p, DateTime asOf, string mode, string strategy = "")
 	{
 		var record = new
 		{
 			type = "management",
 			ts = DateTime.Now.ToString("o"),
+			asOf = LiveRecordClock.Format(asOf),   // the decision instant the record was decided at; ts is when it was written
 			rule = p.Rule,
 			ticker = p.Ticker,
 			strategy = strategy,

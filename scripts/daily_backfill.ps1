@@ -6,16 +6,16 @@
 	Runs the same steps as daily_backfill.sh, but as native Windows processes so the SQLite writer
 	(wa data backfill) and the reader (the wa backtest, a Windows process) share ONE OS's file
 	locking + WAL shared-memory. That is the whole point of this port: on a WSL setup the backfill is a
-	Linux process writing quotes.db over /mnt/c while the backtest reads it as a Windows process — WAL's
+	Linux process writing history.db over /mnt/c while the backtest reads it as a Windows process — WAL's
 	-shm coordination does NOT interoperate across the WSL<->Windows 9p boundary, so a concurrent read can
 	hit "disk I/O error / database disk image is malformed". Keeping both sides native-Windows fixes that.
 
 	Steps (same order/semantics as the .sh):
 	  1/6  wa ai history             -> daily closes + intraday tape for the strategy tickers (run FIRST)
-	  2/6  wa data backfill quotes   -> data/quotes.db (minute NBBO, per-expiry staged then promoted, WAL)
-	  3/6  wa data backfill ohlcv    -> data/quotes.db `ohlcv` table (minute trade OHLCV, same band/DTE, own seals)
+	  2/6  wa data backfill quotes   -> data/history.db (minute NBBO, per-expiry staged then promoted, WAL)
+	  3/6  wa data backfill ohlcv    -> data/history.db `ohlcv` table (minute trade OHLCV, same band/DTE, own seals)
 	  4/6  wa data backfill oi       -> data/oi/<TICKER>/<date>.jsonl (EOD open interest + back-solved IV)
-	  5/6  wa data verify            -> SQL coverage + crossed-quote scan of quotes.db (no network)
+	  5/6  wa data verify            -> SQL coverage + crossed-quote scan of history.db (no network)
 	  6/6  wa data clock             -> data/clock/<TICKER>/ (close/09:45 calibration books, then refit the trading-time clock)
 
 	Use daily_backfill.sh on true Linux/macOS/WSL; use this daily_backfill.ps1 as the default on Windows 11.
@@ -57,7 +57,7 @@
 .PARAMETER Steps
 	Which of the six steps to run (default all): history,quotes,ohlcv,oi,verify,clock. Kept byte-identical in meaning
 	to daily_backfill.sh --steps. E.g. -Steps history runs ONLY the history refresh (no ThetaData session,
-	no quotes.db write — safe to run while a separate quote pull is in progress). -Steps quotes,oi,verify
+	no history.db write — safe to run while a separate quote pull is in progress). -Steps quotes,oi,verify
 	skips history.
 
 .PARAMETER Verify
@@ -217,12 +217,12 @@ foreach ($t in $HistoryList) {
 
 if (Has-Step 'quotes') {
 	$quotesArgs = @('data','backfill','quotes','--tickers',($Tickers -join ','),'--end',(Resolve-End)) + $StartOpt + @('--concurrency',"$Conc")
-	Invoke-Step "(2/6) minute-NBBO quotes -> data/quotes.db" $WA $quotesArgs
+	Invoke-Step "(2/6) minute-NBBO quotes -> data/history.db" $WA $quotesArgs
 }
 
 if (Has-Step 'ohlcv') {
 	$ohlcvArgs = @('data','backfill','ohlcv','--tickers',($Tickers -join ','),'--end',(Resolve-End)) + $StartOpt + @('--concurrency',"$Conc")
-	Invoke-Step "(3/6) minute trade OHLCV -> data/quotes.db" $WA $ohlcvArgs
+	Invoke-Step "(3/6) minute trade OHLCV -> data/history.db" $WA $ohlcvArgs
 }
 
 if (Has-Step 'oi') {

@@ -6,7 +6,7 @@ namespace WebullAnalytics;
 /// (header <c>date,time,source,expiry,strike,right,bid,ask,iv,oi,spot,volume</c>): the per-strike vendor inputs —
 /// bid/ask, vendor IV, OI, cumulative day volume — behind a live fetch, which exist nowhere on disk after the fact.
 /// Writers: `analyze gex --dump`, the running-day `analyze gex --intraday` chain capture, every live `analyze cascade`
-/// run, and wa-scraper's per-minute vendor capture; readers: the running-day --intraday heatmap's capture slices and its volume tape (per-bucket
+/// run (older files also hold the retired wa-scraper's per-minute captures); readers: the running-day --intraday heatmap's capture slices and its volume tape (per-bucket
 /// Δvolume = the difference of consecutive captures' cumulative counts). Source-tagged so interleaved webull/schwab
 /// rows land in one day file and join on (time, expiry, strike, right); null vendor fields dump as empty (a vendor
 /// null is itself data); the time column is the actual ET fetch time, not a bar label. The volume column was added
@@ -38,7 +38,7 @@ internal static class IvDumpStore
 		if (rows == 0) return 0;
 		var path = PathFor(ticker, nowEt);
 		Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-		// The scraper, the watch loop's cascade reads and `analyze gex` all append to the same day file.
+		// The watch loop's cascade reads and `analyze gex` all append to the same day file.
 		IO.SharedFileAppender.Append(path, sb.ToString(), headerIfNew: "date,time,source,expiry,strike,right,bid,ask,iv,oi,spot,volume\n");
 		return rows;
 	}

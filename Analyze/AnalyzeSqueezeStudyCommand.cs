@@ -19,7 +19,7 @@ namespace WebullAnalytics.Analyze;
 /// <item><description>Option books = the quote-store row labeled t−1, which is the NBBO at the t:00 boundary (ThetaData rows are relabeled
 /// so label T = NBBO at T+1:00); IVs are back-solved from those mids by GexMatrix.Build.</description></item>
 /// <item><description>OI = that session's data/oi snapshot (fixed intraday, published pre-open); ΔOI vs the prior snapshot.</description></item>
-/// <item><description>Volume = quotes.db ohlcv minute bars labeled before t (START-of-bar labels), per contract for the flow factor and summed
+/// <item><description>Volume = history.db ohlcv minute bars labeled before t (START-of-bar labels), per contract for the flow factor and summed
 /// for the volume factor's window and its same-window history.</description></item>
 /// </list>
 /// The store carries only the SAME-DAY expiry for daily-expiry roots, so the terrain is the 0DTE book alone — the live panel
@@ -29,7 +29,7 @@ namespace WebullAnalytics.Analyze;
 internal sealed class AnalyzeSqueezeStudySettings : CommandSettings
 {
 	[CommandArgument(0, "<ticker>")]
-	[Description("Underlying root with daily 0DTE coverage in data/quotes.db, data/oi and data/intraday (e.g. SPXW).")]
+	[Description("Underlying root with daily 0DTE coverage in data/history.db, data/oi and data/intraday (e.g. SPXW).")]
 	public string Ticker { get; set; } = "";
 
 	[CommandOption("--since <DATE>")]

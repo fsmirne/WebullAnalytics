@@ -132,7 +132,7 @@ internal sealed class AnalyzeCascadeCommand : AsyncCommand<AnalyzeCascadeSetting
 		}
 
 		// Strip all 16:00 EOD prices/IVs/volumes from the snapshot, price non-front expiries from the prior trading day's
-		// settled IVs, and price the front expiry from quotes.db minute NBBO at asOfEt.
+		// settled IVs, and price the front expiry from history.db minute NBBO at asOfEt.
 		quotes = CascadeScreener.BuildCausalHistoricalChain(ticker, asOfEt, quotes, settings.Exante, out var provenanceNote);
 		AnsiConsole.MarkupLine($"[dim]{Markup.Escape(provenanceNote)}[/]");
 

@@ -23,7 +23,7 @@ internal sealed class DataClockSettings : CommandSettings
 }
 
 /// <summary>`wa data clock [TICKERS...]`: keeps the trading-time clock calibrated. Seeds the ticker's close/09:45 book store for missing
-/// completed sessions (quotes.db when it has a usable book, else ThetaData), then refits the clock weights — a monthly history for
+/// completed sessions (history.db when it has a usable book, else ThetaData), then refits the clock weights — a monthly history for
 /// backtests plus the newest window for live pricing — and prints what the newest fit found against the calendar clock.</summary>
 internal sealed class DataClockCommand : AsyncCommand<DataClockSettings>
 {
@@ -38,14 +38,14 @@ internal sealed class DataClockCommand : AsyncCommand<DataClockSettings>
 		var today = DateOnly.FromDateTime(MarketTime.TodayEt());
 		var since = settings.Since != null ? DateOnly.ParseExact(settings.Since, "yyyy-MM-dd", CultureInfo.InvariantCulture) : (DateOnly?)null;
 		var failed = false;
-		using var seeder = new ClockSeeder(Program.ResolvePath("data/quotes.db"));
+		using var seeder = new ClockSeeder(Program.HistoryDbPath);
 		foreach (var root in tickers)
 		{
 			var stored = ClockStore.Dates(root);
 			var from = since ?? (stored.Count > 0 ? stored[^1].AddDays(1) : today.AddDays(-ClockFits.WindowDays));
 			var seed = await seeder.SeedAsync(root, from, today, Report, cancellation);
 			if (seed.FromQuotesDb + seed.FromThetaData > 0 || seed.StillMissing > 0)
-				AnsiConsole.MarkupLine($"{root}: stored {seed.FromQuotesDb} day(s) from quotes.db, {seed.FromThetaData} from ThetaData{(seed.StillMissing > 0 ? $", [yellow]{seed.StillMissing} still missing[/]" : "")}{(seed.ThetaError != null ? $" [red]({Markup.Escape(seed.ThetaError)})[/]" : "")}");
+				AnsiConsole.MarkupLine($"{root}: stored {seed.FromQuotesDb} day(s) from history.db, {seed.FromThetaData} from ThetaData{(seed.StillMissing > 0 ? $", [yellow]{seed.StillMissing} still missing[/]" : "")}{(seed.ThetaError != null ? $" [red]({Markup.Escape(seed.ThetaError)})[/]" : "")}");
 			failed |= seed.ThetaError != null && seed.StillMissing > 0;
 
 			var (latest, _) = ClockFits.Refresh(root, Report);

@@ -72,7 +72,7 @@ internal static class AIVerifyRenderer
 		var spotShifts = CountVerdicts(rows, VerifyVerdict.SpotShift);
 		var matches = CountVerdicts(rows, VerifyVerdict.Match) + spotShifts;
 		var noData = CountVerdicts(rows, VerifyVerdict.NoBackfill);
-		table.AddRow("Verdicts", $"[green]{matches - spotShifts} match[/] · [green]{spotShifts} spot shift[/] · [cyan]{CountVerdicts(rows, VerifyVerdict.NearTie, VerifyVerdict.CadenceOffset)} tie[/] · [yellow]{CountVerdicts(rows, VerifyVerdict.Shift)} shift[/] · [yellow]{CountVerdicts(rows, VerifyVerdict.LegFlip)} flip[/] · [red]{CountVerdicts(rows, VerifyVerdict.Mismatch)} mismatch[/]{(noData > 0 ? $" · [dim]{noData} no data[/]" : "")}");
+		table.AddRow("Verdicts", $"[green]{matches - spotShifts} match[/] · [green]{spotShifts} spot shift[/] · [cyan]{CountVerdicts(rows, VerifyVerdict.NearTie, VerifyVerdict.CadenceOffset)} tie[/] · [cyan]{CountVerdicts(rows, VerifyVerdict.Book)} book[/] · [yellow]{CountVerdicts(rows, VerifyVerdict.Shift)} shift[/] · [yellow]{CountVerdicts(rows, VerifyVerdict.LegFlip)} flip[/] · [red]{CountVerdicts(rows, VerifyVerdict.Mismatch)} mismatch[/]{(noData > 0 ? $" · [dim]{noData} no data[/]" : "")}");
 		var checkable = rows.Count - noData;
 		table.AddRow("Match rate", checkable > 0 ? $"{matches} / {checkable} ({matches * 100m / checkable:F0}%)" : "—");
 		AnsiConsole.Write(table);
@@ -103,26 +103,26 @@ internal static class AIVerifyRenderer
 			var date = r.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 			if (live != null)
 			{
-				table.AddRow(date, "Live", $"{live.TimestampEt:HH:mm:ss}", Markup.Escape(Legs(live)), LegMids(live.Legs.Select(l => (l.Action, l.Symbol, live.LegQuotes.GetValueOrDefault(l.Symbol)?.Mid))),
+				table.AddRow(date, "Live", $"{live.DecisionEt:HH:mm} ({live.TimestampEt:HH:mm:ss})", Markup.Escape(Legs(live)), LegMids(live.Legs.Select(l => (l.Action, l.Symbol, live.LegQuotes.GetValueOrDefault(l.Symbol)?.Mid))),
 					live.Spot > 0m ? $"{live.Spot:0.00}" : "—", Price(live.NetPerShare), Score(live.FinalScore), Pct(live.RepIv),
 					live.Pop.HasValue ? $"{live.Pop.Value:P0}" : "—", live.Ev.HasValue ? $"${live.Ev.Value:N0}" : "—");
 				date = "";
 			}
 			if (bt != null)
 			{
-				table.AddRow(date, "BT", $"{bt.Date:HH:mm:ss}", Markup.Escape(Legs(bt)), LegMids(BtLegQuotes(bt)),
+				table.AddRow(date, "BT", $"{bt.Date:HH:mm}", Markup.Escape(Legs(bt)), LegMids(BtLegQuotes(bt)),
 					$"{bt.Spot:0.00}", Price(BtNetPerShare(bt)), Score(bt.FinalScore), Pct(bt.RepIv), "—", "—");
 				date = "";
 			}
 			if (live != null && bt != null)
-				table.AddRow("", "[dim]Δ[/]", Dim(MinutesDelta(live.TimestampEt, bt.Date)), Dim(Markup.Escape(r.Note)), "",
+				table.AddRow("", "[dim]Δ[/]", Dim(MinutesDelta(live.DecisionEt, bt.Date)), Dim(Markup.Escape(r.Note)), "",
 					Dim(Delta(live.Spot > 0m ? live.Spot - bt.Spot : null, "+0.00;-0.00;0.00")),
 					Dim(Delta(live.NetPerShare - BtNetPerShare(bt), "+0.00;-0.00;0.00")),
 					Dim(Delta(Diff(live.FinalScore, bt.FinalScore), "+0.00000;-0.00000;0")),
 					Dim(Delta(Diff(live.RepIv, bt.RepIv) * 100m, "+0.00pt;-0.00pt;0pt")),
 					"", "");
 			if (r.BacktestEarlyOpen is { } early)
-				table.AddRow("", "[red]BT early[/]", $"{early.Date:HH:mm:ss}", Markup.Escape(Legs(early)), LegMids(BtLegQuotes(early)),
+				table.AddRow("", "[red]BT early[/]", $"{early.Date:HH:mm}", Markup.Escape(Legs(early)), LegMids(BtLegQuotes(early)),
 					$"{early.Spot:0.00}", Price(BtNetPerShare(early)), Score(early.FinalScore), Pct(early.RepIv), "—", "—");
 		}
 		AnsiConsole.Write(table);
@@ -163,6 +163,7 @@ internal static class AIVerifyRenderer
 		VerifyVerdict.SpotShift => "[green]SPOT[/]",
 		VerifyVerdict.NearTie => "[cyan]TIE[/]",
 		VerifyVerdict.CadenceOffset => "[cyan]CADENCE[/]",
+		VerifyVerdict.Book => "[cyan]BOOK[/]",
 		VerifyVerdict.Shift => "[yellow]SHIFT[/]",
 		VerifyVerdict.LegFlip => "[yellow]FLIP[/]",
 		VerifyVerdict.NoBackfill => "[dim]NO DATA[/]",

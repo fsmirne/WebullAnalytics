@@ -6,7 +6,7 @@ Matches ai-config.SPXW.CASCADE.json:
   - BearCascade: 0DTE LongPut,  anchor=atm (floor(spot/5)*5), offsetSteps=2 (-10 pts)
   - Trailing stop: 20% (plus 15%, 25%, 30% and hold-to-close for sensitivity)
 
-Reads 1-minute traded option bars (open, high, low, close, volume, vwap) from quotes.db `ohlcv` table.
+Reads 1-minute traded option bars (open, high, low, close, volume, vwap) from history.db `ohlcv` table.
 No intra-bar lookahead: touch checks bar low <= running VWAP known before the bar; trailing stop checks
 bar low <= prior peak * (1 - trail) before updating peak.
 
@@ -35,7 +35,7 @@ MIN_CONTROLS = 10
 EXT_BAND = 0.15                        # +/- 15% contract extension above VWAP for control matching
 def _default_db() -> str:
     base = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
-    return str(base / "WebullAnalytics" / "data" / "quotes.db")
+    return str(base / "WebullAnalytics" / "data" / "history.db")
 
 
 DEFAULT_DB = _default_db()
@@ -81,7 +81,7 @@ def load_readings(path: str) -> pd.DataFrame:
 
 
 def fetch_contract_bars(con: sqlite3.Connection, date_str: str, strike: int, right: str):
-    """RTH 1-min OHLCV bars for 0DTE SPXW contract from quotes.db, with running session VWAP."""
+    """RTH 1-min OHLCV bars for 0DTE SPXW contract from history.db, with running session VWAP."""
     d_int = ymd_int(date_str)
     s_milli = int(round(strike * 1000))
     rows = con.execute(

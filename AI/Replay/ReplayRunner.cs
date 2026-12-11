@@ -52,7 +52,7 @@ internal sealed class ReplayRunner
 
 			foreach (var r in results)
 			{
-				sink.Emit(r.Proposal, r.IsRepeat);
+				sink.Emit(r.Proposal, r.IsRepeat, ctx.Now);
 				ruleFireCounts[r.Proposal.Rule] = (ruleFireCounts.TryGetValue(r.Proposal.Rule, out var n) ? n : 0) + 1;
 
 				var sameDayFills = GetSameDayFills(r.Proposal, step);

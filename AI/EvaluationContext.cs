@@ -4,7 +4,8 @@ namespace WebullAnalytics.AI;
 /// Snapshot of state passed to every rule on every tick.
 /// Immutable; one instance per tick.
 /// </summary>
-/// <param name="Now">Logical clock for this evaluation. Live: DateTime.Now. Replay: the historical step.</param>
+/// <param name="Now">The decision instant (ET), a minute boundary: the close of the minute bar that just ended. Everything the evaluation
+/// reads (bars, VIX, spot) is as of it. Live: the watch's slot (or the minute a scan runs in). Backtest: the instant being walked.</param>
 /// <param name="OpenPositions">All currently-open positions grouped by strategy (keyed by position key).</param>
 /// <param name="UnderlyingPrices">Spot prices for each ticker under management.</param>
 /// <param name="Quotes">Per-leg option quotes by OCC symbol.</param>
@@ -25,6 +26,8 @@ namespace WebullAnalytics.AI;
 /// leaves the HV line blank.</param>
 /// <param name="RealizedVolByTicker">Real-world vol forecast per ticker (<see cref="RealizedVolModel"/>) — the scoring
 /// distribution the risk-diagnostic's opener score uses. Null/missing entry falls back to implied vol.</param>
+/// <param name="QuotesStruckAt">When <see cref="Quotes"/> were struck, when that is not <see cref="Now"/>: a live fetch made seconds after the
+/// decision instant, or an off-hours book struck at the previous close. Null = struck at <see cref="Now"/> (the backtest's stored books).</param>
 internal sealed record EvaluationContext(
 	DateTime Now,
 	IReadOnlyDictionary<string, OpenPosition> OpenPositions,
@@ -37,8 +40,13 @@ internal sealed record EvaluationContext(
 	decimal? IntradaySpotRangePct = null,
 	IReadOnlyDictionary<string, decimal>? HistoricalVolByTicker = null,
 	IReadOnlyDictionary<string, RealizedVolModel>? RealizedVolByTicker = null,
-	decimal? VixPriorClose = null
-);
+	decimal? VixPriorClose = null,
+	DateTime? QuotesStruckAt = null
+)
+{
+	/// <summary>The instant the quotes were struck: <see cref="QuotesStruckAt"/>, else the decision instant.</summary>
+	public DateTime QuotesAsOf => QuotesStruckAt ?? Now;
+}
 
 /// <summary>
 /// A single open position under management. Carries enough state for rules to evaluate

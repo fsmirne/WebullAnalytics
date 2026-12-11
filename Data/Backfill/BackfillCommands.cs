@@ -58,7 +58,7 @@ internal class MinuteBackfillSettings : BackfillSettings
 	public double Band { get; set; } = 0.10;
 
 	[CommandOption("--db <PATH>")]
-	[Description("Quote store to write. Default: data/quotes.db.")]
+	[Description("Quote store to write. Default: data/history.db.")]
 	public string? Db { get; set; }
 
 	public override ValidationResult Validate()
@@ -101,7 +101,7 @@ internal sealed class OiBackfillSettings : BackfillSettings
 	public string? Out { get; set; }
 }
 
-/// <summary>`wa data backfill quotes`: minute NBBO from ThetaData into data/quotes.db (see <see cref="MinuteBackfill"/>). Exit 1 when
+/// <summary>`wa data backfill quotes`: minute NBBO from ThetaData into data/history.db (see <see cref="MinuteBackfill"/>). Exit 1 when
 /// sealable expirations remain unsealed after the retry pass — the store is incomplete for them — so chained scripts can gate on it.</summary>
 internal sealed class QuotesBackfillCommand : AsyncCommand<QuotesBackfillSettings>
 {
@@ -109,7 +109,7 @@ internal sealed class QuotesBackfillCommand : AsyncCommand<QuotesBackfillSetting
 		BackfillRunner.RunMinuteAsync(MinuteDataset.Quotes, settings, settings.Supplement, cancellation);
 }
 
-/// <summary>`wa data backfill ohlcv`: minute trade bars from ThetaData into data/quotes.db's ohlcv table.</summary>
+/// <summary>`wa data backfill ohlcv`: minute trade bars from ThetaData into data/history.db's ohlcv table.</summary>
 internal sealed class OhlcvBackfillCommand : AsyncCommand<MinuteBackfillSettings>
 {
 	protected override Task<int> ExecuteAsync(CommandContext context, MinuteBackfillSettings settings, CancellationToken cancellation) =>
@@ -136,7 +136,7 @@ internal static class BackfillRunner
 	internal static async Task<int> RunMinuteAsync(MinuteDataset dataset, MinuteBackfillSettings settings, bool supplement, CancellationToken cancellation)
 	{
 		using var log = new BackfillLog(dataset.Name, settings.Log);
-		var dbPath = settings.Db ?? Program.ResolvePath("data/quotes.db");
+		var dbPath = settings.Db ?? Program.HistoryDbPath;
 		log.Info($"{dataset.Name} store = {dbPath} (minute, ±{settings.Band:P0} band, per-ticker DTE)");
 		var options = new MinuteBackfillOptions(settings.TickerDtes, settings.StartDate, settings.EndDate, settings.Chunk, settings.Concurrency, settings.Band, supplement);
 		return await WithSessionAsync(log, settings.Concurrency, settings.Timeout, async client =>

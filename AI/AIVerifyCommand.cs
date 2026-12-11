@@ -40,9 +40,9 @@ internal sealed class AIVerifySettings : CommandSettings
 	[Description("Cascade strategies only: backtest grid cadence in minutes. Default: 1 (every minute, as live reads; matching `wa ai backtest`).")]
 	public int Cadence { get; set; } = 1;
 
-	[CommandOption("--quote-db <PATH>")]
-	[Description("Override the SQLite quote-store path (default data/quotes.db).")]
-	public string? QuoteDb { get; set; }
+	[CommandOption("--history-db <PATH>")]
+	[Description("Override the SQLite quote-store path (default data/history.db).")]
+	public string? HistoryDb { get; set; }
 
 	[CommandOption("--detail")]
 	[Description("Scored strategies: after the summary, a pick ledger — live and backtest rows per day (time, legs, leg mids, spot, net, score, rep IV, live POP/EV), each backtest cell with its Δ vs live, plus the unpinned backtest on early-open days.")]
@@ -94,6 +94,11 @@ internal enum VerifyVerdict
 	NearTie,
 	/// <summary>Cascade only: the same setup confirmed on a different minute of the backtest's cadence grid.</summary>
 	CadenceOffset,
+	/// <summary>A shift or leg flip on a day the two vendors priced live's pick apart: at the decision instant, its net entry from the backtest's
+	/// book differs from live's by more than either book's noise floor (<see cref="CandidateScorer.NoiseFloor"/>), so the scorer ranked
+	/// different prices, not different logic. Typical of a wide opening-minute book on one leg (SPY.DC2 2026-12-08: the 729P at 15.07/17.12
+	/// live vs 16.80/18.55 in the store, net $10.42 vs $12.02). Not a pass, not a defect: comparing like for like needs live's own books.</summary>
+	Book,
 	/// <summary>Same structure, sides and call/put on every leg; strikes differ beyond the tie tolerance and/or a leg's expiry is the neighboring
 	/// listing (short within <see cref="AIVerifyCommand.ShortExpiryBandDays"/>, long within <see cref="AIVerifyCommand.LongExpiryBandDays"/>), and
 	/// the P&L curves differ by more than the match tolerance.</summary>
@@ -111,8 +116,12 @@ internal sealed record LiveLegQuote(decimal? Bid, decimal? Ask)
 	public decimal? Mid => Bid.HasValue && Ask.HasValue ? (Bid.Value + Ask.Value) / 2m : Bid ?? Ask;
 }
 
+/// <param name="TimestampEt">When the watch wrote the record (wall clock, after scoring).</param>
+/// <param name="DecisionEt">The minute boundary B the watch decided on: the instant its inputs were read as of, and the instant the backtest's decision
+/// for the same minute is stamped at.</param>
 internal sealed record LiveWatchProposal(
 	DateTime TimestampEt,
+	DateTime DecisionEt,
 	string Structure,
 	IReadOnlyList<VerifyLeg> Legs,
 	decimal Spot,
@@ -226,7 +235,7 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 		}
 
 		// 3. Shared offline environment.
-		var env = await BacktestEnvironment.LoadAsync(config, since, until, settings.QuoteDb, BacktestEnvironment.DefaultIvHvPremium, smileEnabled: true, BacktestEnvironment.SameDayExpiryOnly(config, null), cancellation);
+		var env = await BacktestEnvironment.LoadAsync(config, since, until, settings.HistoryDb, BacktestEnvironment.DefaultIvHvPremium, smileEnabled: true, BacktestEnvironment.SameDayExpiryOnly(config, null), cancellation);
 		if (env == null)
 			return ExitCouldNotRun;
 		var harness = new VerifyBacktestHarness(config, env, settings.Cadence);
@@ -271,10 +280,10 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 			// Scored: pin the backtest to live's first-open minute so both sides evaluate the same bar. The pin can only push the
 			// backtest later, so on a late-entry day also run it unpinned to catch a backtest that would have opened earlier.
 			var live = dayProposals.FirstOrDefault();
-			var liveMinute = live != null ? MinuteOf(live.TimestampEt) : (TimeSpan?)null;
+			var liveMinute = live != null ? MinuteOf(live.DecisionEt) : (TimeSpan?)null;
 			var pinned = await harness.RunDayAsync(dayDt, liveMinute, cancellation);
 			var unpinned = liveMinute > FirstEntryMinute(config.Opener) ? await harness.RunDayAsync(dayDt, null, cancellation) : null;
-			allRows.Add(CompareScoredDay(date, live, watchDay.EvalMinutes, FirstEntryMinute(config.Opener), pinned, unpinned, config.Indicators.StrikeStep, RateOn(env.RateHistory, dayDt)));
+			allRows.Add(CompareScoredDay(date, live, watchDay.EvalMinutes, FirstEntryMinute(config.Opener), pinned, unpinned, config.Indicators.StrikeStep, RateOn(env.RateHistory, dayDt), (occ, instant) => env.QuoteStore.NbboAt(occ, instant) is { } q ? (q.Bid, q.Ask) : null));
 		}
 		onDay(days.Count, days.Count, days[^1].Key.ToDateTime(TimeOnly.MinValue));
 		return allRows;
@@ -309,9 +318,9 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 
 	private static TimeSpan MinuteOf(DateTime t) => new(t.Hour, t.Minute, 0);
 
-	/// <summary>The first minute the strategy may open: the RTH open, or the entry window's start when later.</summary>
+	/// <summary>The first decision instant the strategy may open at: the first closed regular-hours bar (09:31), or the entry window's start when later.</summary>
 	private static TimeSpan FirstEntryMinute(OpenerConfig opener) =>
-		ParsingHelpers.TryParseClockTime(opener.EarliestEntryTimeEt, out var earliest) && earliest > Pricing.OptionMath.MarketOpen ? earliest : Pricing.OptionMath.MarketOpen;
+		ParsingHelpers.TryParseClockTime(opener.EarliestEntryTimeEt, out var earliest) && earliest > WatchClock.FirstDecisionEt ? earliest : WatchClock.FirstDecisionEt;
 
 	private static Dictionary<DateOnly, WatchDay> LoadWatchActivity(string path, DateTime since, DateTime until, OpenerConfig opener)
 	{
@@ -337,7 +346,7 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 				var d = DateOnly.FromDateTime(tsEt.Value);
 				if (!days.TryGetValue(d, out var day))
 					days[d] = day = new WatchDay([], []);
-				day.EvalMinutes.Add(MinuteOf(tsEt.Value));
+				day.EvalMinutes.Add(MinuteOf(LiveRecordClock.DecisionInstant(root, tsEt.Value)));
 
 				var proposal = ParseLiveOpen(root, tsEt.Value, opener);
 				if (proposal == null) continue;
@@ -364,8 +373,8 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 	internal static LiveWatchProposal? PickScoredLive(IReadOnlyList<LiveWatchProposal> opens)
 	{
 		if (opens.Count == 0) return null;
-		var firstMinute = opens.Min(p => MinuteOf(p.TimestampEt));
-		return opens.Where(p => MinuteOf(p.TimestampEt) == firstMinute).MaxBy(p => p.FinalScore ?? decimal.MinValue);
+		var firstMinute = opens.Min(p => p.DecisionEt);
+		return opens.Where(p => p.DecisionEt == firstMinute).MaxBy(p => p.FinalScore ?? decimal.MinValue);
 	}
 
 	/// <summary>Parses one watch record into a live open, or null when it is not one the opener picked: not an open, outside RTH or the
@@ -374,8 +383,9 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 	{
 		var type = Str(root, "type") ?? "open";
 		if (!string.Equals(type, "open", StringComparison.OrdinalIgnoreCase)) return null;
-		if (tsEt.TimeOfDay < Pricing.OptionMath.MarketOpen || tsEt.TimeOfDay >= Pricing.OptionMath.MarketClose) return null;
-		if (!opener.IsWithinEntryWindow(tsEt.TimeOfDay)) return null;
+		var decision = LiveRecordClock.DecisionInstant(root, tsEt);
+		if (decision.TimeOfDay <= Pricing.OptionMath.MarketOpen || decision.TimeOfDay > Pricing.OptionMath.MarketClose) return null;
+		if (!opener.IsWithinEntryWindow(decision.TimeOfDay)) return null;
 		if (root.TryGetProperty("informational", out var inf) && inf.ValueKind == JsonValueKind.True) return null;
 
 		var legQuotes = ParseLegQuotes(root);
@@ -395,7 +405,7 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 		int? cascadeScore = cascade?.Score;
 
 		return new LiveWatchProposal(
-			tsEt, Str(root, "structure") ?? "", legs, spot, netPerShare, Dec(root, "rawScore"), Dec(root, "finalScore"), repIv,
+			tsEt, decision, Str(root, "structure") ?? "", legs, spot, netPerShare, Dec(root, "rawScore"), Dec(root, "finalScore"), repIv,
 			cascadeSetup, cascadeScore, ParseBreakevens(root), legQuotes, Dec(root, "pop"), Dec(root, "ev"));
 	}
 
@@ -403,7 +413,7 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 
 	private static VerifyRow CompareScoredDay(
 		DateOnly date, LiveWatchProposal? live, SortedSet<TimeSpan> evalMinutes, TimeSpan firstEntryMinute,
-		BacktestResult pinned, BacktestResult? unpinned, decimal strikeStep, double riskFreeRate)
+		BacktestResult pinned, BacktestResult? unpinned, decimal strikeStep, double riskFreeRate, Func<string, DateTime, (decimal Bid, decimal Ask)?> storeBook)
 	{
 		var btOpen = FirstOpen(pinned);
 		var early = FindEarlyOpen(live, unpinned != null ? FirstOpen(unpinned) : null, evalMinutes);
@@ -412,9 +422,11 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 		{
 			(null, null) => (VerifyVerdict.Match, "no trade either side"),
 			(null, _) => (VerifyVerdict.Mismatch, $"bt only {btOpen!.Date:HH:mm}"),
-			(_, null) => (VerifyVerdict.Mismatch, $"live only {live.TimestampEt:HH:mm}"),
+			(_, null) => (VerifyVerdict.Mismatch, $"live only {live.DecisionEt:HH:mm}"),
 			_ => ClassifyScoredComparison(live!, btOpen!, strikeStep, riskFreeRate)
 		};
+		if (verdict is VerifyVerdict.Shift or VerifyVerdict.LegFlip && BookGapNote(live!, occ => storeBook(occ, live!.DecisionEt)) is { } bookNote)
+			(verdict, detail) = (VerifyVerdict.Book, JoinNote(bookNote, detail));
 
 		// The pinned comparison only holds from live's entry minute on; a backtest that would have opened earlier traded a different day,
 		// unless what it opened is the same trade as live's (a match on its own entry spot), merely minutes sooner.
@@ -429,6 +441,27 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 		if (LateWatchNote(evalMinutes, firstEntryMinute, unpinned != null ? FirstOpen(unpinned) : null) is { } late)
 			detail = JoinNote(late, detail);
 		return new VerifyRow(date, null, live, btOpen, verdict, detail, early);
+	}
+
+	/// <summary>"books net L / B" when live's pick, priced from the backtest's book at the decision instant (<paramref name="storeBook"/>), nets more
+	/// than both books' noise floors away from live's own price; else null, as it is when a leg lacks a two-sided book on either side. Legs count
+	/// one contract each, as every scored structure's legs do.</summary>
+	internal static string? BookGapNote(LiveWatchProposal live, Func<string, (decimal Bid, decimal Ask)?> storeBook)
+	{
+		decimal liveNet = 0m, storeNet = 0m;
+		var liveBooks = new List<(decimal Bid, decimal Ask)?>();
+		var storeBooks = new List<(decimal Bid, decimal Ask)?>();
+		foreach (var leg in live.Legs)
+		{
+			if (live.LegQuotes.GetValueOrDefault(leg.Symbol) is not { Bid: > 0m, Ask: > 0m } lq || storeBook(leg.Symbol) is not { Bid: > 0m, Ask: > 0m } sb) return null;
+			var sign = string.Equals(leg.Action, "buy", StringComparison.OrdinalIgnoreCase) ? 1m : -1m;
+			liveNet += sign * lq.Mid!.Value;
+			storeNet += sign * (sb.Bid + sb.Ask) / 2m;
+			liveBooks.Add((lq.Bid.Value, lq.Ask.Value));
+			storeBooks.Add(sb);
+		}
+		var gap = Math.Abs(storeNet - liveNet);
+		return gap > CandidateScorer.NoiseFloor(liveBooks) && gap > CandidateScorer.NoiseFloor(storeBooks) ? $"books net {liveNet:0.00} / {storeNet:0.00}" : null;
 	}
 
 	/// <summary>The watch tolerates missing the first tick or so of the entry window (it ticks about once a minute); beyond this it was not running.</summary>
@@ -450,7 +483,7 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 	{
 		if (live == null || unpinnedOpen is not { } open) return null;
 		var btMinute = MinuteOf(open.Date);
-		var liveMinute = MinuteOf(live.TimestampEt);
+		var liveMinute = MinuteOf(live.DecisionEt);
 		return btMinute < liveMinute && evalMinutes.Any(m => m >= btMinute && m < liveMinute) ? open : null;
 	}
 
@@ -491,7 +524,7 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 			if (btOpen != null)
 			{
 				var sameLegs = SameLegSet(live.Legs, btOpen.Legs);
-				var minuteDiff = Math.Abs((btOpen.Date - live.TimestampEt).TotalMinutes);
+				var minuteDiff = Math.Abs((btOpen.Date - live.DecisionEt).TotalMinutes);
 				VerifyVerdict verdict;
 				string detail;
 				if (sameLegs && minuteDiff <= 2.0)
@@ -504,7 +537,7 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 					// Check exact minute via offline CascadeReplaySession to see if the signal itself confirmed at live's minute.
 					var exactNote = await CheckExactMinuteCascadeAsync(ticker, cascade, dayDt, live, dayRate, () => replaySession, s => replaySession = s, cancellation);
 					verdict = VerifyVerdict.CadenceOffset;
-					detail = $"grid {(live.TimestampEt - btOpen.Date).TotalMinutes:+0;-0}m{exactNote}";
+					detail = $"grid {(live.DecisionEt - btOpen.Date).TotalMinutes:+0;-0}m{exactNote}";
 				}
 				else
 				{
@@ -518,7 +551,7 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 			else
 			{
 				var exactNote = await CheckExactMinuteCascadeAsync(ticker, cascade, dayDt, live, dayRate, () => replaySession, s => replaySession = s, cancellation);
-				rows.Add(new VerifyRow(date, live.CascadeSetup?.ToString() ?? live.Structure, live, null, VerifyVerdict.Mismatch, $"live only {live.TimestampEt:HH:mm}{exactNote}"));
+				rows.Add(new VerifyRow(date, live.CascadeSetup?.ToString() ?? live.Structure, live, null, VerifyVerdict.Mismatch, $"live only {live.DecisionEt:HH:mm}{exactNote}"));
 			}
 		}
 
@@ -545,7 +578,7 @@ internal sealed class AIVerifyCommand : AsyncCommand<AIVerifySettings>
 				setSession(session);
 			}
 			if (session == null) return "";
-			var read = await session.ReadAsync(new TimeSpan(live.TimestampEt.Hour, live.TimestampEt.Minute, 0), ct);
+			var read = await session.ReadAsync(MinuteOf(live.DecisionEt), ct);
 			if (read == null) return "";
 			// Confirmed as the config confirms it (each setup at its own trigger), not at the reading's default trigger.
 			var confirmed = cascade.Confirmed(read.Reading);

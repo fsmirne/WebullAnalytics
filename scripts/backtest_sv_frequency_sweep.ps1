@@ -31,7 +31,7 @@ Each cell writes its own temp strategy file ai-config.SPY.<tag>.json (a clone of
 three axes' fields overwritten — the live SV.json is never touched) and runs `--strategy <tag>`. Temp files
 are deleted at the end of a clean run (left behind on a Ctrl-C so a resume/inspection can still find them).
 
-Runs SEQUENTIALLY — nothing else may touch quotes.db while this is live (no parallel backtests, no concurrent
+Runs SEQUENTIALLY — nothing else may touch history.db while this is live (no parallel backtests, no concurrent
 ThetaData backfill). RUNTIME below is unmeasured for this exact grid, budget generously — that's fine, the CSV
 is incremental and Ctrl-C-safe.
 

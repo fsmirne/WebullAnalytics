@@ -6,7 +6,7 @@ namespace WebullAnalytics.Tests.AI.Backtest;
 // Guards the OI-snapshot causality rule: OI is report-date keyed (published each morning) so day T's OI
 // is served as-is, but an EOD-stamped record's IV was back-solved from day T's 16:00 mids — serving it
 // intraday would leak end-of-day vol into the 09:30 GEX weighting. EOD-stamped files must take IV from
-// the prior trading day's snapshot; morning-stamped (live scraper) records keep their same-day IV.
+// the prior trading day's snapshot; morning-stamped (retired wa-scraper) records keep their same-day IV.
 public class ChainSnapshotOiCacheTests : IDisposable
 {
 	private readonly string _dir = Directory.CreateTempSubdirectory("wa-oi-cache-test-").FullName;
@@ -58,7 +58,7 @@ public class ChainSnapshotOiCacheTests : IDisposable
 		var day = new ChainSnapshotOiCache(_dir).ForDay("SPY", Monday);
 		var (oi, iv) = day["SPY260608C00600000"];
 		Assert.Equal(1500, oi);
-		Assert.Equal(0.28m, iv);      // scraper's morning capture — observable at capture time, no substitution
+		Assert.Equal(0.28m, iv);      // wa-scraper's morning capture — observable at capture time, no substitution
 	}
 
 	[Fact]

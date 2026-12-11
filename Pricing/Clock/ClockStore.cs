@@ -20,10 +20,10 @@ internal sealed record ClockExpiryBook(DateOnly Expiry, decimal Forward, IReadOn
 internal sealed record ClockDay(DateOnly Date, IReadOnlyList<ClockExpiryBook> Close, IReadOnlyList<ClockExpiryBook> Open);
 
 /// <summary>The trading-time clock's calibration store, <c>data/clock/{ROOT}/{yyyy-MM-dd}.json.gz</c> — the app's own
-/// small record of close/open books, independent of quotes.db (which only seeds it). Gzipped JSON, one file per day.</summary>
+/// small record of close/open books, independent of history.db (which only seeds it). Gzipped JSON, one file per day.</summary>
 internal static class ClockStore
 {
-	/// <summary>Instants the books represent, ET: the session's last NBBO at 16:00 and the NBBO at 09:46. quotes.db labels a minute
+	/// <summary>Instants the books represent, ET: the session's last NBBO at 16:00 and the NBBO at 09:46. history.db labels a minute
 	/// by its START (ThetaData's end-of-minute stamp shifted −60s), so those are its 15:59 and 09:45 rows.</summary>
 	internal static readonly TimeOnly CloseTime = new(16, 0);
 	internal static readonly TimeOnly OpenTime = new(9, 46);

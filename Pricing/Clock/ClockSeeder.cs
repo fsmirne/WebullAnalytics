@@ -4,15 +4,15 @@ using WebullAnalytics.Data.Backfill;
 
 namespace WebullAnalytics.Pricing.Clock;
 
-/// <summary>Fills a root's <see cref="ClockStore"/> for completed sessions it lacks: from quotes.db when it holds a usable book for the
-/// day (read-only; a seed source only — nothing live ever reads quotes.db for the clock), else from ThetaData (option_at_time_quote,
+/// <summary>Fills a root's <see cref="ClockStore"/> for completed sessions it lacks: from history.db when it holds a usable book for the
+/// day (read-only; a seed source only — nothing live ever reads history.db for the clock), else from ThetaData (option_at_time_quote,
 /// one wildcard-expiration request per instant per run of days). Half-day closes are skipped (a 16:00 book after a 13:00 close is stale).</summary>
 internal sealed class ClockSeeder : IDisposable
 {
-	/// <summary>quotes.db rows are start-of-minute labeled, so the books at 16:00 and 09:46 are its 15:59 and 09:45 rows.</summary>
+	/// <summary>history.db rows are start-of-minute labeled, so the books at 16:00 and 09:46 are its 15:59 and 09:45 rows.</summary>
 	private const int QuotesDbCloseLabel = 15 * 3600 + 59 * 60, QuotesDbOpenLabel = 9 * 3600 + 45 * 60;
 
-	/// <summary>A quotes.db day is used only when each book has at least this many expiries two or more days out (quotes.db holds only
+	/// <summary>A history.db day is used only when each book has at least this many expiries two or more days out (history.db holds only
 	/// same-day expiries for some roots, which can't calibrate an overnight).</summary>
 	private const int MinUsableExpiries = 2;
 
@@ -45,7 +45,7 @@ internal sealed class ClockSeeder : IDisposable
 			}
 			else stillMissing.Add(date);
 		}
-		if (fromDb > 0) progress($"{root}: {fromDb} day(s) from quotes.db");
+		if (fromDb > 0) progress($"{root}: {fromDb} day(s) from history.db");
 		if (stillMissing.Count == 0) return new SeedResult(fromDb, 0, 0, null);
 
 		if (!ThetaDataClient.HasCredentials(ThetaDataClient.DefaultCredsPath()))
@@ -81,7 +81,7 @@ internal sealed class ClockSeeder : IDisposable
 
 	private static bool IsHalfDay(DateOnly date) => MarketCalendar.IsEarlyClose(date.ToDateTime(TimeOnly.MinValue));
 
-	// --- quotes.db ---
+	// --- history.db ---
 
 	private ClockDay? ReadQuotesDbDay(string root, DateOnly date)
 	{

@@ -5,7 +5,7 @@ Each cell is "label|openAfter|cross": --open-after HH:mm withholds opens until t
 half-spread past mid ('' = config fill model). Every cell passes --open-before 16:00 so the strategy's own latestEntryTimeEt cutoff (DC2: 11:00)
 can't block late cells or differ between cells.
 
-Sizing-neutral (--lots 1) so P&L is per-trade edge, not compounding. Runs SEQUENTIALLY (concurrent backtests contend on quotes.db). Keeps
+Sizing-neutral (--lots 1) so P&L is per-trade edge, not compounding. Runs SEQUENTIALLY (concurrent backtests contend on history.db). Keeps
 Windows awake while running. Don't run install.bat while it's live (a mid-run binary swap crashes the summary).
 
 Run on Windows with pwsh 7:

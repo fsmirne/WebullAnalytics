@@ -516,13 +516,17 @@ internal static class CandidateScorer
 	/// value is genuinely small relative to the arithmetic total of four narrow spreads. Legs without a
 	/// real two-sided quote contribute zero width, so a fully synthetic-priced position (no NBBO store,
 	/// legacy bar backtests) reads as zero noise and the caller's gate passes unchanged.</summary>
-	internal static decimal ComputeLegNoiseFloor(IEnumerable<string> symbols, IReadOnlyDictionary<string, OptionContractQuote> quotes)
+	internal static decimal ComputeLegNoiseFloor(IEnumerable<string> symbols, IReadOnlyDictionary<string, OptionContractQuote> quotes) =>
+		NoiseFloor(symbols.Select(s => quotes.TryGetValue(s, out var q) && q.Bid is > 0m && q.Ask is > 0m ? (q.Bid.Value, q.Ask.Value) : ((decimal, decimal)?)null));
+
+	/// <summary><see cref="ComputeLegNoiseFloor"/> over books given directly (null: no real two-sided quote, contributes zero width).</summary>
+	internal static decimal NoiseFloor(IEnumerable<(decimal Bid, decimal Ask)?> books)
 	{
 		var sumSq = 0m;
-		foreach (var symbol in symbols)
+		foreach (var book in books)
 		{
-			if (!quotes.TryGetValue(symbol, out var q) || q.Bid is not > 0m || q.Ask is not > 0m) continue;
-			var half = Math.Max(0m, (q.Ask.Value - q.Bid.Value) / 2m);
+			if (book is not { } b) continue;
+			var half = Math.Max(0m, (b.Ask - b.Bid) / 2m);
 			sumSq += half * half;
 		}
 		return sumSq > 0m ? (decimal)Math.Sqrt((double)sumSq) : 0m;

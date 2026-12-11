@@ -5,26 +5,21 @@ using SQLitePCL;
 
 namespace WebullAnalytics.AI.Backtest;
 
-/// <summary>Reads the canonical ThetaData minute-NBBO quote store — the SQLite <c>quotes.db</c> table
+/// <summary>Reads the canonical ThetaData minute-NBBO quote store — the SQLite <c>history.db</c> table
 /// <c>(root, expiry, date, time_sec, strike_milli, right, bid, ask, bid_size, ask_size)</c> — and answers
 /// "real NBBO for this contract at this ET minute" with a bounded stale-quote lookback. This is the
 /// quotes-only price foundation that replaces massive trade-bars + the synthetic spread model (see
 /// <see cref="BacktestQuoteSource"/>). Per-(expiration, date) slices are loaded lazily (the primary key on
 /// <c>(root, expiry, date, …)</c> fetches exactly the needed rows) and cached. Quote age (exact vs
 /// stale-by-N-min vs missing) is the pricing-provenance signal — the analog of "captured bar vs
-/// synthetic" on the trade-bar path. The store is built/kept current by scripts/import_quotes_sqlite.py +
-/// the daily backfill; there is no CSV read path.</summary>
+/// synthetic" on the trade-bar path. The store is built and kept current by <c>wa data backfill quotes</c>
+/// (run nightly by the daily backfill); there is no CSV read path.</summary>
 internal sealed class QuoteStoreCache
 {
-	/// <summary>Labels follow the app standard (start-of-minute; 09:30 is the session's first minute), but a quote
-	/// row is not a bar — it is ONE book snapshot, ThetaData's end-of-minute stamp shifted −60 s at ingest. So the
-	/// row a lookup at label M returns is the book as of M + <see cref="BookLag"/> (M+1:00), and every input paired
-	/// with that book — spot, time to expiry, tape/VIX reads, the IV-solve anchor — must be read at that same
-	/// instant (<see cref="BookInstant"/>), or a "minute M" mixes M:00 inputs with an M+1:00 book.</summary>
-	public static readonly TimeSpan BookLag = TimeSpan.FromMinutes(1);
-
-	/// <summary>The instant the book returned for label <paramref name="labelEt"/> was struck.</summary>
-	public static DateTime BookInstant(DateTime labelEt) => labelEt + BookLag;
+	/// <summary>The store's row labels follow the app standard (start-of-minute; 09:30 is the session's first minute), but a quote row is
+	/// not a bar: it is ONE book snapshot, ThetaData's end-of-minute stamp shifted −60 s at ingest, so row M is the book as of M+1:00.
+	/// Callers ask by instant (<see cref="NbboAt"/>); this lag is how an instant maps to its row, and nothing outside the store uses it.</summary>
+	private static readonly TimeSpan BookLag = TimeSpan.FromMinutes(1);
 
 	/// <summary>A real NBBO print, with how stale it is vs the requested minute (0 = exact-minute print). One
 	/// side reading 0 is real data (the far-OTM/expiry-day norm — nobody bids a near-worthless contract), NOT
@@ -81,14 +76,15 @@ internal sealed class QuoteStoreCache
 	// yyyymmdd as a single int — the on-disk date encoding. MinValue→10101, MaxValue→99991231 both fit.
 	private static int YmdInt(DateTime d) => d.Year * 10000 + d.Month * 100 + d.Day;
 
-	/// <summary>Latest real two-sided NBBO at or before <paramref name="asOfEt"/> (ET wall-clock) for the
+	/// <summary>The book struck at <paramref name="instantEt"/> (ET wall clock): the latest real NBBO at or before that instant for the
 	/// contract, within the staleness window; null if none → the caller's missing-quote policy decides.</summary>
-	public QuoteAt? NbboAt(string occ, DateTime asOfEt)
+	public QuoteAt? NbboAt(string occ, DateTime instantEt)
 	{
-		EvictBefore(asOfEt.Date);
+		var label = instantEt - BookLag;
+		EvictBefore(label.Date);
 		var p = ParsingHelpers.ParseOptionSymbol(occ);
 		if (p?.CallPut == null) return null;
-		return Slice(p.Root, p.ExpiryDate, asOfEt.Date).Lookup((long)Math.Round(p.Strike * 1000m), p.CallPut[0], (int)asOfEt.TimeOfDay.TotalSeconds, _maxStaleMinutes);
+		return Slice(p.Root, p.ExpiryDate, label.Date).Lookup((long)Math.Round(p.Strike * 1000m), p.CallPut[0], (int)label.TimeOfDay.TotalSeconds, _maxStaleMinutes);
 	}
 
 	/// <summary>Loads every not-yet-cached (root, expiry) slice for <paramref name="date"/> in parallel, each on its own

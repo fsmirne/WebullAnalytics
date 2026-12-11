@@ -137,7 +137,8 @@ internal static class LiveTick
 			if (await RealizedVolModel.LoadAsync(deps.PriceCache, ticker, now, config.Opener.ImpliedVolForecast, cancellation) is { } model)
 				realizedVolByTicker[ticker] = model;
 
-		var ctx = new EvaluationContext(now, openPositions, quoteSnapshot.Underlyings, quoteSnapshot.Options, cash, accountValue, technicalSignals, HistoricalVolByTicker: historicalVolByTicker, RealizedVolByTicker: realizedVolByTicker);
+		// The live books were struck when fetched (seconds after the decision instant in RTH, the previous close off-hours), not at `now`.
+		var ctx = new EvaluationContext(now, openPositions, quoteSnapshot.Underlyings, quoteSnapshot.Options, cash, accountValue, technicalSignals, HistoricalVolByTicker: historicalVolByTicker, RealizedVolByTicker: realizedVolByTicker, QuotesStruckAt: Pricing.OptionMath.ObservationInstant());
 		// Frozen-book guard inputs (see QuoteSanity.ParityGaps): RTH-only, and the dividend schedule only when it will be used.
 		var marketOpen = MarketCalendar.IsRegularHours(new DateTimeOffset(now));
 		var guardCfg = config.Opener.QuoteGuard;
@@ -153,7 +154,7 @@ internal static class LiveTick
 		var guardCfg = config.Opener.QuoteGuard;
 		var results = deps.Evaluator.Evaluate(ctx);
 		if (deps.EmitManagement && deps.MgmtSink != null)
-			foreach (var r in results) deps.MgmtSink.Emit(r.Proposal, r.IsRepeat);
+			foreach (var r in results) deps.MgmtSink.Emit(r.Proposal, r.IsRepeat, now);
 		// Step resting auto-execute limits (in-place replace — same order ids, so dedup and the daily cap are unaffected).
 		if (deps.Repricer != null)
 			await deps.Repricer.TickAsync(now, cancellation);
@@ -181,7 +182,8 @@ internal static class LiveTick
 		var (now, cycleToken, openPositions, quoteSnapshot, ctx, marketOpen, dividends) = frame;
 		var config = deps.Config;
 		var guardCfg = config.Opener.QuoteGuard;
-		var nowOffset = new DateTimeOffset(now);
+		// Quote age (an RTH check) is measured from when the books were fetched, not from the decision instant they were fetched for.
+		var nowOffset = new DateTimeOffset(ctx.QuotesAsOf);
 		var openCount = 0;
 		if (deps.OpenEvaluator != null && deps.OpenSink != null)
 		{
@@ -212,7 +214,7 @@ internal static class LiveTick
 			var openFrozen = openResults.Count == 0 ? new HashSet<DateTime>() : LiveQuoteGuard.FrozenExpiries(guardBook, config.Ticker, ReportedSpot(quoteSnapshot, deps, config.Ticker), now, marketOpen, deps.VendorName, dividends, guardCfg, "opens");
 			var (feedStale, suspect) = LiveQuoteGuard.Inspect(guardBook, nowOffset, marketOpen, deps.VendorName, guardCfg, openResults, openFrozen, ref state.StaleUnverifiableNoted);
 			// A cascade trade is already shown in the cascade panel's trade section; it is only logged here.
-			for (var i = 0; i < openResults.Count; i++) deps.OpenSink.Emit(openResults[i], rank: i + 1, console: !cascadeResults.Contains(openResults[i]));
+			for (var i = 0; i < openResults.Count; i++) deps.OpenSink.Emit(openResults[i], now, rank: i + 1, console: !cascadeResults.Contains(openResults[i]));
 			if (deps.OpenerExecutor != null)
 			{
 				// A stale feed poisons every quote → hold all opens this tick; otherwise drop only the

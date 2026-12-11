@@ -63,9 +63,9 @@ public class QuotesQuoteSourceGroupFallbackTests : IDisposable
 	}
 
 	[Fact]
-	public async Task Iv_IsTheSharedQuoteIv_AtTheRawSpotAndTheBookInstant()
+	public async Task Iv_IsTheSharedQuoteIv_AtTheRawSpotAndTheDecisionInstant()
 	{
-		// The backtest's quote IV is OptionMath.QuoteIv — the normalization live applies — on the raw spot, with time from the book
+		// The backtest's quote IV is OptionMath.QuoteIv — the normalization live applies — on the raw spot, with time from the decision
 		// instant to the expiry close (not close-to-close whole days). A one-sided print gets none: its lone side is not a mid.
 		var dbPath = WriteRawStore(
 			(Near, StrikeMilli: 590000, BidTicks: 0, AskTicks: 30000),
@@ -77,7 +77,7 @@ public class QuotesQuoteSourceGroupFallbackTests : IDisposable
 
 		Assert.Null(snap.Options[Near].ImpliedVolatility);
 		var far = ParsingHelpers.ParseOptionSymbol(Far)!;
-		var expected = OptionMath.MidImpliedVol(snap.Options[Far], far, 635.35m, MarketClock.Between("SPY", QuoteStoreCache.BookInstant(AsOf), Expiry + OptionMath.MarketClose));
+		var expected = OptionMath.MidImpliedVol(snap.Options[Far], far, 635.35m, MarketClock.Between("SPY", AsOf, Expiry + OptionMath.MarketClose));
 		Assert.NotNull(expected);
 		Assert.Equal(expected, snap.Options[Far].ImpliedVolatility);
 	}
@@ -129,8 +129,8 @@ public class QuotesQuoteSourceGroupFallbackTests : IDisposable
 
 	/// <summary>Writes raw quote rows straight to the store's schema, WITHOUT the two-sided filter that
 	/// QuoteStoreCacheTests' helper applies — needed here to plant a genuinely one-sided (bid=0) row, which
-	/// is exactly what the real importer keeps (store is faithful to the vendor; see encode_quote in
-	/// scripts/import_quotes_sqlite.py).</summary>
+	/// is exactly what the real backfill keeps (store is faithful to the vendor; see
+	/// <c>QuoteStoreSchema.EncodeQuote</c>).</summary>
 	private string WriteRawStore(params (string Occ, long StrikeMilli, long BidTicks, long AskTicks)[] rows)
 	{
 		var dbPath = Path.Combine(_tmpDir, "quotes-" + Guid.NewGuid().ToString("N") + ".db");
@@ -139,7 +139,8 @@ public class QuotesQuoteSourceGroupFallbackTests : IDisposable
 		using (var schema = conn.CreateCommand()) { schema.CommandText = SchemaSql; schema.ExecuteNonQuery(); }
 		using var cmd = conn.CreateCommand();
 		cmd.CommandText = "INSERT INTO quotes VALUES ('SPY',$expiry,$date,$sec,$strike,'P',$bid,$ask,100,100)";
-		var timeSec = AsOf.Hour * 3600 + AsOf.Minute * 60 + AsOf.Second;
+		var label = AsOf.AddMinutes(-1);   // the book struck at AsOf is stored on the row labeled a minute earlier
+		var timeSec = (int)label.TimeOfDay.TotalSeconds;
 		foreach (var row in rows)
 		{
 			cmd.Parameters.Clear();

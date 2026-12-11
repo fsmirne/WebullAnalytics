@@ -70,6 +70,10 @@ class Program
 	}
 
 	internal const string ApiConfigPath = "data/api-config.json";
+
+	/// <summary>The vendor history store: ThetaData minute NBBO (<c>quotes</c>) and trade bars (<c>ohlcv</c>), written by <c>wa data backfill</c>. Never holds
+	/// live-vendor books, which go to <c>data/live.db</c> (<see cref="AI.Sources.LiveBookStore"/>).</summary>
+	internal static string HistoryDbPath => ResolvePath("data/history.db");
 	internal const string OrdersPath = "data/orders.jsonl";
 	internal const string CashRecordPath = "data/cashrecord.jsonl";
 	internal const string AppConfigPath = "data/config.json";
@@ -176,7 +180,7 @@ class Program
 				data.AddCommand<Data.DataClockCommand>("clock");
 				data.AddBranch("backfill", backfill =>
 				{
-					backfill.SetDescription("Pull ThetaData into the canonical stores: minute NBBO and trade bars into data/quotes.db, daily EOD + open interest into data/oi.");
+					backfill.SetDescription("Pull ThetaData into the canonical stores: minute NBBO and trade bars into data/history.db, daily EOD + open interest into data/oi.");
 					backfill.AddCommand<Data.Backfill.QuotesBackfillCommand>("quotes");
 					backfill.AddCommand<Data.Backfill.OhlcvBackfillCommand>("ohlcv");
 					backfill.AddCommand<Data.Backfill.OiBackfillCommand>("oi");

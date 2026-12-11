@@ -38,27 +38,29 @@ internal sealed class OpenProposalSink
 	}
 
 	/// <param name="console">False logs the proposal without its console panel: a cascade trade is shown inside the cascade panel.</param>
-	public void Emit(OpenProposal p, int? rank = null, bool console = true)
+	/// <param name="asOf">The decision instant the proposal was scored at (<see cref="EvaluationContext.Now"/>).</param>
+	public void Emit(OpenProposal p, DateTime asOf, int? rank = null, bool console = true)
 	{
-		WriteJsonl(p, rank);
+		WriteJsonl(p, asOf, rank);
 		if (console && _consoleVerbosity != "error") WriteConsole(p, rank);
 	}
 
 	/// <summary>Writes one lean <c>type:"tick"</c> heartbeat line per watch tick (JSONL only, no console — the watch's own per-tick pulse covers the terminal). Records that the loop RAN and what the
 	/// opener's best pre-gate candidate scored, so a day suppressed by MinScoreToOpen is distinguishable from a dead watch after the fact (2026-08-03: watch ran all day, emitted nothing, and the log
 	/// couldn't prove it). Every replay/harness consumer filters <c>type=="open"</c>, so these lines are invisible to them by construction.</summary>
-	public void EmitTick(decimal? spot, int openCount, int mgmtCount, OpenProposal? topCandidate, decimal minScoreToOpen, CascadeReading? cascade = null, decimal? cascadeSpot = null) => WebullAnalytics.IO.SharedFileAppender.AppendLine(_path, SerializeTickRecord(_mode, _ticker, _strategy, spot, openCount, mgmtCount, topCandidate, minScoreToOpen, cascade, cascadeSpot));
+	public void EmitTick(DateTime asOf, decimal? spot, int openCount, int mgmtCount, OpenProposal? topCandidate, decimal minScoreToOpen, CascadeReading? cascade = null, decimal? cascadeSpot = null) => WebullAnalytics.IO.SharedFileAppender.AppendLine(_path, SerializeTickRecord(_mode, _ticker, _strategy, asOf, spot, openCount, mgmtCount, topCandidate, minScoreToOpen, cascade, cascadeSpot));
 
 	/// <summary>Serializes one heartbeat line. Pure (no I/O) so it's unit-testable, mirroring <see cref="SerializeRecord"/>. <paramref name="topCandidate"/> is the best-ranked candidate BEFORE the
 	/// MinScoreToOpen gate — on a suppressed tick (openCount 0) its finalScore vs <paramref name="minScoreToOpen"/> is the diagnosis; null means the opener enumerated or priced nothing at all.
 	/// <paramref name="cascade"/> is the cascade regime reading taken on this tick (null when the tick took none): primary regime, trigger, and every setup's score, gate state and
 	/// factor points, at <paramref name="cascadeSpot"/>.</summary>
-	internal static string SerializeTickRecord(string mode, string ticker, string strategy, decimal? spot, int openCount, int mgmtCount, OpenProposal? topCandidate, decimal minScoreToOpen, CascadeReading? cascade = null, decimal? cascadeSpot = null)
+	internal static string SerializeTickRecord(string mode, string ticker, string strategy, DateTime asOf, decimal? spot, int openCount, int mgmtCount, OpenProposal? topCandidate, decimal minScoreToOpen, CascadeReading? cascade = null, decimal? cascadeSpot = null)
 	{
 		var record = new
 		{
 			type = "tick",
 			ts = DateTime.Now.ToString("o"),
+			asOf = LiveRecordClock.Format(asOf),   // the decision instant the record was decided at; ts is when it was written
 			mode = mode,
 			ticker = ticker,
 			strategy = strategy,
@@ -119,16 +121,17 @@ internal sealed class OpenProposalSink
 		return JsonSerializer.Serialize(record);
 	}
 
-	private void WriteJsonl(OpenProposal p, int? rank) => WebullAnalytics.IO.SharedFileAppender.AppendLine(_path, SerializeRecord(p, _mode, _strategy, rank));
+	private void WriteJsonl(OpenProposal p, DateTime asOf, int? rank) => WebullAnalytics.IO.SharedFileAppender.AppendLine(_path, SerializeRecord(p, asOf, _mode, _strategy, rank));
 
 	/// <summary>Serializes one open proposal to its JSONL line. Pure (no I/O) so it's unit-testable
 	/// without touching the filesystem; the sink wraps it with the append writer.</summary>
-	internal static string SerializeRecord(OpenProposal p, string mode, string strategy = "", int? rank = null)
+	internal static string SerializeRecord(OpenProposal p, DateTime asOf, string mode, string strategy = "", int? rank = null)
 	{
 		var record = new
 		{
 			type = "open",
 			ts = DateTime.Now.ToString("o"),
+			asOf = LiveRecordClock.Format(asOf),   // the decision instant the record was decided at; ts is when it was written
 			mode = mode,
 			rank = rank,
 			informational = p.Informational,

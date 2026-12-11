@@ -12,7 +12,7 @@ namespace WebullAnalytics.Data.Backfill;
 internal sealed record OiBackfillOptions(IReadOnlyList<string> Tickers, DateOnly Start, DateOnly End, int MaxDte, double Rate, int Retries, string OutDir);
 
 /// <summary>The daily full-chain EOD + open-interest pull into <c>data/oi/&lt;TICKER&gt;/&lt;date&gt;.jsonl</c> — a port of
-/// scripts/backfill_thetadata.py's --run mode. Per (ticker, month) chunk: option_history_eod (OHLC + closing NBBO, no OI) joined with
+/// the retired Python backfill's --run mode. Per (ticker, month) chunk: option_history_eod (OHLC + closing NBBO, no OI) joined with
 /// option_history_open_interest on (date, expiration, strike, right), the underlying close, and an IV back-solved from each
 /// contract's EOD mid (the IV endpoints need a higher tier; <see cref="ChainSnapshotOiCache"/> drops contracts without one). Sealing
 /// is per DAY in <c>data/oi/&lt;TICKER&gt;/sealed.json</c>: a past session's settled OI never changes, so once written it is skipped

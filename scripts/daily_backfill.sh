@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Daily ThetaData refresh of the canonical data stores:
 #   0. wa ai history             -> data/... (daily closes + intraday tape) for SPY/SPXW, run FIRST
-#   1. wa data backfill quotes   -> data/quotes.db (SQLite)            (minute NBBO, ±10% strike band — written directly)
-#   2. wa data backfill ohlcv    -> data/quotes.db `ohlcv` table       (minute trade OHLCV, same band/DTE, own seals)
+#   1. wa data backfill quotes   -> data/history.db (SQLite)            (minute NBBO, ±10% strike band — written directly)
+#   2. wa data backfill ohlcv    -> data/history.db `ohlcv` table       (minute trade OHLCV, same band/DTE, own seals)
 #   3. wa data backfill oi       -> data/oi/<TICKER>/<date>.jsonl      (EOD open interest + back-solved IV)
-#   4. wa data verify            (SQL coverage + crossed-quote scan of quotes.db; no network)
+#   4. wa data verify            (SQL coverage + crossed-quote scan of history.db; no network)
 #   5. wa data clock             -> data/clock/<TICKER>/            (close/09:45 calibration books, then refit the trading-time clock)
 #
 # Quotes are written straight into the canonical SQLite store (no CSV staging) — per-expiry DELETE+INSERT,
-# WAL so the scraper/backtest can touch it concurrently; quote sealing lives in the DB `sealed` table. The
+# WAL so the backtest can read it concurrently; quote sealing lives in the DB `sealed` table. The
 # OI store stays as data/oi/<TICKER>/<date>.jsonl with its own sealed.json.
 #
 # Tickers: SPY at 60 DTE (covers the longCalendar/diagonal longDteMax=60 long legs),
@@ -42,9 +42,7 @@
 # / BACKFILL_VERIFY / BACKFILL_HISTORY_TICKERS / BACKFILL_CLOCK_TICKERS (scope the roots). E.g. a one-off 4-year SPY fill (no 0DTE roots dragged in):
 #   BACKFILL_START=2022-07-18 BACKFILL_TICKERS="SPY:60" BACKFILL_VERIFY="SPY" BACKFILL_HISTORY_TICKERS="SPY" bash daily_backfill.sh
 #
-# NOTE: re-pulling an unsealed expiration REPLACES its rows (staged, then promoted in one transaction),
-# including any rows the Schwab scraper captured live that day — snapshot them first if needed
-# (scripts/snapshot_schwab_day.py).
+# NOTE: re-pulling an unsealed expiration REPLACES its rows (staged, then promoted in one transaction).
 #
 # Self-contained: install.sh publishes this script into the install dir alongside the wa executable, so it
 # runs identically from there or from the repo's scripts/ dir. Nothing depends on the working directory —
@@ -211,8 +209,8 @@ echo "[$(ts)] === daily data update: ai history ($HISTORY_TICKERS), quotes+ohlcv
 for t in $HISTORY_TICKERS; do
   step "(1/6) ai history $t"                        "$WA" ai history "$t"
 done
-has_step quotes && step "(2/6) minute-NBBO quotes -> data/quotes.db"  "$WA" data backfill quotes --tickers "${TICKERS// /,}" --end "$(resolve_end)"       ${START_OPT[@]+"${START_OPT[@]}"} --concurrency "$CONC"
-has_step ohlcv  && step "(3/6) minute trade OHLCV -> data/quotes.db"  "$WA" data backfill ohlcv  --tickers "${TICKERS// /,}" --end "$(resolve_end)"       ${START_OPT[@]+"${START_OPT[@]}"} --concurrency "$CONC"
+has_step quotes && step "(2/6) minute-NBBO quotes -> data/history.db"  "$WA" data backfill quotes --tickers "${TICKERS// /,}" --end "$(resolve_end)"       ${START_OPT[@]+"${START_OPT[@]}"} --concurrency "$CONC"
+has_step ohlcv  && step "(3/6) minute trade OHLCV -> data/history.db"  "$WA" data backfill ohlcv  --tickers "${TICKERS// /,}" --end "$(resolve_end)"       ${START_OPT[@]+"${START_OPT[@]}"} --concurrency "$CONC"
 has_step oi     && step "(4/6) EOD open interest -> data/oi"          "$WA" data backfill oi     --tickers "${OI_TICKERS// /,}" --end "$(resolve_end_oi)" ${START_OPT[@]+"${START_OPT[@]}"}
 has_step verify && step "(5/6) quote-store coverage + integrity"      "$WA" data verify --roots "${VERIFY// /,}"
 has_step clock  && step "(6/6) trading-time clock calibration"        "$WA" data clock $CLOCK_TICKERS

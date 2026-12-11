@@ -8,7 +8,7 @@ namespace WebullAnalytics.Analyze;
 
 /// <summary>
 /// The market at a past instant — a fill, or a --date (<see cref="AsOf"/>) — from the same stores the backtest prices from: each leg's real NBBO
-/// (quotes.db, ThetaData minute snapshots), that day's causal open interest (the daily OI snapshot), and the
+/// (history.db, ThetaData minute snapshots), that day's causal open interest (the daily OI snapshot), and the
 /// underlying's spot plus session high/low from 1-minute bars. The store's resolution is one book per minute:
 /// the row labeled M (app standard — 09:30 is the first minute) is the book at the END of minute M, i.e. at
 /// M+1:00. A fill is read at the minute boundary NEAREST it (either side — this describes a fill that already
@@ -146,10 +146,10 @@ internal static class FillTimeMarket
 	}
 
 	/// <summary>The session's quote store (exact-minute books only: a boundary without one falls to the next boundary asked for, never to an
-	/// older minute), or null when quotes.db doesn't exist.</summary>
+	/// older minute), or null when history.db doesn't exist.</summary>
 	internal static QuoteStoreCache? OpenStore(DateTime session)
 	{
-		var dbPath = Program.ResolvePath("data/quotes.db");
+		var dbPath = Program.HistoryDbPath;
 		return File.Exists(dbPath) ? new QuoteStoreCache(dbPath, maxStaleMinutes: 0, since: session.Date, until: session.Date) : null;
 	}
 
@@ -158,7 +158,7 @@ internal static class FillTimeMarket
 	{
 		var books = new Dictionary<string, QuoteStoreCache.QuoteAt>(StringComparer.OrdinalIgnoreCase);
 		foreach (var sym in store.ContractsOn(root, expiry, instant.Date, spot * (1m - ChainBand), spot * (1m + ChainBand)))
-			if (store.NbboAt(sym, instant - QuoteStoreCache.BookLag) is { } book) books[sym] = book;
+			if (store.NbboAt(sym, instant) is { } book) books[sym] = book;
 		return books.Count > 0 ? (books, null) : (null, "the quote store has no books for that expiry at that minute");
 	}
 
@@ -174,9 +174,9 @@ internal static class FillTimeMarket
 	private static (Dictionary<string, QuoteStoreCache.QuoteAt>? Books, DateTime Instant, string Source, string? Miss) StoreBooks(QuoteStoreCache? store, IReadOnlyCollection<string> symbols, DateTime[] boundaries)
 	{
 		const string source = "the stored minute book";
-		if (store == null) return (null, default, source, $"not found ({Program.ResolvePath("data/quotes.db")})");
+		if (store == null) return (null, default, source, $"not found ({Program.HistoryDbPath})");
 		foreach (var boundary in boundaries)
-			if (BooksAt(symbols, symbol => store.NbboAt(symbol, boundary - QuoteStoreCache.BookLag)) is { } books)
+			if (BooksAt(symbols, symbol => store.NbboAt(symbol, boundary)) is { } books)
 				return (books, boundary, source, null);
 		return (null, default, source, MissingReason(store, symbols, boundaries[0]));
 	}
@@ -224,7 +224,7 @@ internal static class FillTimeMarket
 		if (symbols.All(sym => new[] { 12, 15 }.Any(h => store.NbboAt(sym, at.Date.AddHours(h)) != null)))
 			return "the store has a gap in these contracts' quotes at that minute";
 		return at.Date >= DateTime.Today
-			? "today's quotes reach quotes.db only with the evening ThetaData backfill"
+			? "today's quotes reach history.db only with the evening ThetaData backfill"
 			: "the backfill doesn't cover these contracts (root, expiry or strike band)";
 	}
 }

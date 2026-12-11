@@ -8,7 +8,7 @@ namespace WebullAnalytics.AI.Sources;
 internal interface IQuoteSource
 {
 	/// <summary>Fetches quotes for all OCC option symbols in the set, plus the spot price for each unique ticker root.</summary>
-	/// <param name="asOf">Logical timestamp. Live implementations ignore this; replay uses it.</param>
+	/// <param name="asOf">The decision instant (ET) the books are struck at. Live implementations ignore it (their books are struck when fetched); stored sources read the books struck at it.</param>
 	/// <param name="optionSymbols">OCC option symbols.</param>
 	/// <param name="tickers">Underlying tickers for spot-price lookup.</param>
 	/// <param name="overrides">Per-call overrides for spot prices and 0DTE TTE. Default is empty

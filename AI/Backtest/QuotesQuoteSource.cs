@@ -71,14 +71,13 @@ internal sealed class QuotesQuoteSource : IBacktestQuoteSource
 		_intradayBars = intradayBars;
 	}
 
-	/// <summary>The underlying's price at the instant the store's book for label <paramref name="asOf"/> was struck
-	/// (<see cref="QuoteStoreCache.BookInstant"/>): the close of the last RTH minute bar starting before that instant —
-	/// for a 09:30 label, the 09:30 bar's close (09:31:00), matching the 09:31:00 book. Null when no minute bar is
-	/// available (no cache, or the day isn't on disk) — the caller falls back to the day's open.</summary>
+	/// <summary>The underlying's price at instant <paramref name="asOf"/>, the instant the books are struck at: the close of the last RTH
+	/// minute bar that closed by then — at 09:31:00, the 09:30 bar's close. Null when no minute bar is available (no cache, or the day
+	/// isn't on disk) — the caller falls back to the day's open.</summary>
 	private async Task<decimal?> SpotAtBookAsync(string ticker, DateTime asOf, CancellationToken cancellation)
 	{
 		if (_intradayBars == null) return null;
-		var instantUtc = MarketTime.EtToInstant(QuoteStoreCache.BookInstant(asOf));
+		var instantUtc = MarketTime.EtToInstant(asOf);
 		var bars = await _intradayBars.GetBarsAsync(ticker, instantUtc.AddMinutes(-5), instantUtc.AddTicks(-1), BarInterval.M1, includeExtended: false, cancellation);
 		return bars.Count > 0 ? bars[^1].Close : null;
 	}
@@ -189,13 +188,13 @@ internal sealed class QuotesQuoteSource : IBacktestQuoteSource
 	private OptionContractQuote NbboQuote(string sym, OptionParsed p, QuoteStoreCache.QuoteAt nbbo, long? oi, decimal spot, OptionTime time)
 		=> OptionMath.WithQuoteIv(new OptionContractQuote(sym, nbbo.Mid, nbbo.Bid, nbbo.Ask, null, null, Volume: null, OpenInterest: oi, ImpliedVolatility: null), p, spot, time, Rate);
 
-	/// <summary>A leg's time-to-expiry measured from the book instant of label <paramref name="asOf"/> to the expiry close, as live measures it
-	/// from the instant its book was struck. Same-day legs take the per-call 0DTE window when the minute loop supplies one (it floors the
+	/// <summary>A leg's time-to-expiry measured from instant <paramref name="asOf"/>, when its book was struck, to the expiry close, as live
+	/// measures it. Same-day legs take the per-call 0DTE window when the minute loop supplies one (it floors the
 	/// remaining session at one minute), else a full session for a daily-step call.</summary>
 	private static OptionTime QuoteTime(string root, DateTime asOf, DateTime expiry, QuoteOverrides overrides) =>
 		(expiry.Date - asOf.Date).Days <= 0
 			? overrides.ZeroDteWindow is { } w ? MarketClock.Between(root, w.From, w.To) : MarketClock.BeforeClose(root, asOf, BacktestQuoteSource.ZeroDteSessionHours)
-			: MarketClock.Between(root, QuoteStoreCache.BookInstant(asOf), expiry.Date + OptionMath.MarketClose);
+			: MarketClock.Between(root, asOf, expiry.Date + OptionMath.MarketClose);
 
 	private static decimal FallbackChainExpandPct(OptionTime timeYears, decimal iv)
 	{

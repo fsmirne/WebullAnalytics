@@ -5,7 +5,7 @@ using WebullAnalytics.Pricing;
 namespace WebullAnalytics.AI.Backtest;
 
 /// <summary>Read-only cache over the daily full-chain OI snapshot store at
-/// <c>data/oi/<root>/<date>.jsonl</c> (written by both the ThetaData backfill and the live scraper).
+/// <c>data/oi/<root>/<date>.jsonl</c> (written by the ThetaData backfill; older ones also by the retired wa-scraper).
 /// The file holds one record per trading day (<c>underlyingPrice</c> + <c>options[]</c>, each with
 /// <c>openInterest</c> and <c>iv</c>).
 ///
@@ -22,7 +22,7 @@ namespace WebullAnalytics.AI.Backtest;
 /// day T would leak end-of-day vol into a 09:30 GEX weighting (the same EOD-IV leakage that invalidated
 /// the GEX-shelf study). For EOD-stamped records this cache therefore substitutes the PRIOR trading
 /// day's snapshot IV per contract (0 = unusable when the contract has none there — ComputeGex skips its
-/// gamma; OI still counts for max-pain). Morning-stamped records (the live scraper's first RTH capture)
+/// gamma; OI still counts for max-pain). Morning-stamped records (the retired wa-scraper's first RTH capture)
 /// keep their same-day IV — it was observable at capture time.</para>
 ///
 /// <para>Loaded lazily per (root, ET date) and memoized. Absent file → empty map → GEX stays inert for that

@@ -50,6 +50,9 @@ internal static class ProposalReplayLoader
 		var opens = new List<ProposalReplayOpen>();
 		var warnings = new List<string>();
 		var closed = new HashSet<(DateTime Date, string Entry)>();
+		// One pick per entry per decision instant: a pre-boundary watch could tick twice inside one wall-clock minute (2026-11-18 12:20:06 and
+		// 12:20:58), and both of those records decided at the same instant; the first is the one the executor saw.
+		var decided = new HashSet<(DateTime Instant, string Entry)>();
 		var file = Path.GetFileName(path);
 		var lineNo = 0;
 
@@ -67,9 +70,11 @@ internal static class ProposalReplayLoader
 				var root = doc.RootElement;
 				if (!string.Equals(Str(root, "type") ?? "open", "open", StringComparison.OrdinalIgnoreCase)) continue;
 
-				var openEt = ParseEasternTs(Str(root, "ts"));
+				var tsEt = ParseEasternTs(Str(root, "ts"));
+				// The pick books at its decision instant, the instant the backtest decides it at.
+				var openEt = tsEt is { } written ? LiveRecordClock.DecisionInstant(root, written) : (DateTime?)null;
 				if (openEt == null || openEt.Value.Date < since.Date || openEt.Value.Date > until.Date) continue;
-				if (openEt.Value.TimeOfDay < MarketOpen || openEt.Value.TimeOfDay >= MarketClose) continue;
+				if (openEt.Value.TimeOfDay <= MarketOpen || openEt.Value.TimeOfDay > MarketClose) continue;   // decision instants run 09:31..16:00
 				if (string.Equals(Str(root, "mode"), "scan", StringComparison.OrdinalIgnoreCase)) continue;
 				// A tick's lower-ranked records: the executor places only the top pick of a tick.
 				if (Dec(root, "rank") is { } rank && rank != 1m) continue;
@@ -80,7 +85,7 @@ internal static class ProposalReplayLoader
 				if (root.TryGetProperty("informational", out var inf) ? inf.ValueKind == JsonValueKind.True : (Dec(root, "finalScore") ?? 0m) < opener.MinScoreToOpen) continue;
 
 				var entry = ProposalReplayOpen.EntryOf(Str(root, "rationale"));
-				if (closed.Contains((openEt.Value.Date, entry))) continue;
+				if (closed.Contains((openEt.Value.Date, entry)) || !decided.Add((openEt.Value, entry))) continue;
 				if (Build(root, openEt.Value, entry, $"{file}:{lineNo}", warnings) is { } open)
 					opens.Add(open);
 				else

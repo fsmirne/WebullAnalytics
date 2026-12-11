@@ -8,7 +8,7 @@ namespace WebullAnalytics.Tests.AI.Backtest;
 /// <summary>On a standard-monthly (3rd Friday) SPXW expiry, real open interest splits across the legacy
 /// SPX (AM-settled, untraded — ThetaData backfills its OI only, no minute-NBBO) and SPXW (PM-settled,
 /// traded) roots. QuotesQuoteSource must surface the SPX-rooted contracts too — from the merged OI
-/// snapshot alone, since there's no quotes.db row for them — or the backtest's GEX/max-pain factors only
+/// snapshot alone, since there's no history.db row for them — or the backtest's GEX/max-pain factors only
 /// ever see the SPXW half of the real book (the live 2026-08-25 finding this fix chain resolves).</summary>
 public class QuotesQuoteSourceMonthlyRootMergeTests : IDisposable
 {
@@ -102,7 +102,7 @@ public class QuotesQuoteSourceMonthlyRootMergeTests : IDisposable
 		using (var schema = conn.CreateCommand()) { schema.CommandText = SchemaSql; schema.ExecuteNonQuery(); }
 		using var cmd = conn.CreateCommand();
 		cmd.CommandText = "INSERT INTO quotes VALUES ('SPXW',$expiry,$date,$sec,$strike,'C',$bid,$ask,100,100)";
-		var timeSec = AsOf.Hour * 3600 + AsOf.Minute * 60 + AsOf.Second;
+		var timeSec = (int)AsOf.AddMinutes(-1).TimeOfDay.TotalSeconds;   // the book struck at AsOf is stored on the row labeled a minute earlier
 		foreach (var row in rows)
 		{
 			cmd.Parameters.Clear();

@@ -7,6 +7,8 @@ namespace WebullAnalytics.Tests.AI.Open;
 
 public class OpenProposalSinkTests
 {
+	private static readonly DateTime AsOf = new(2026, 12, 10, 9, 31, 0);
+
 	private static OpenProposal MakeProposal(decimal score, string fingerprint) => new OpenProposal(
 		Ticker: "SPY",
 		StructureKind: OpenStructureKind.LongCall,
@@ -36,7 +38,7 @@ public class OpenProposalSinkTests
 	[Fact]
 	public void WriteJsonlIncludesTypeAndTicker()
 	{
-		var json = OpenProposalSink.SerializeRecord(MakeProposal(0.01m, "fp1"), mode: "once");
+		var json = OpenProposalSink.SerializeRecord(MakeProposal(0.01m, "fp1"), AsOf, mode: "once");
 		Assert.Contains("\"type\":\"open\"", json);
 		Assert.Contains("\"ticker\":\"SPY\"", json);
 	}
@@ -44,7 +46,7 @@ public class OpenProposalSinkTests
 	[Fact]
 	public void WriteJsonlIncludesPricingWarning()
 	{
-		var json = OpenProposalSink.SerializeRecord(MakeProposalWithWarning(0.01m, "fp-warning"), mode: "once");
+		var json = OpenProposalSink.SerializeRecord(MakeProposalWithWarning(0.01m, "fp-warning"), AsOf, mode: "once");
 		Assert.Contains("\"pricingWarning\":\"Warning: fallback Black-Scholes pricing used for one or more legs because live bid/ask was unavailable.\"", json);
 	}
 
@@ -64,8 +66,8 @@ public class OpenProposalSinkTests
 	public void AutoExecuteRecordIsNotAProposalLine()
 	{
 		var autoexec = OpenProposalSink.SerializeAutoExecuteRecord(MakeProposal(0.01m, "fp"), "watch", "DC2", "placed", null, "open LongCall SPY x1", "ORDER1");
-		var tick = OpenProposalSink.SerializeTickRecord("watch", "SPY", "DC2", 500m, 0, 0, null, 0.002m);
-		var open = OpenProposalSink.SerializeRecord(MakeProposal(0.01m, "fp"), mode: "watch", strategy: "DC2", rank: 1);
+		var tick = OpenProposalSink.SerializeTickRecord("watch", "SPY", "DC2", AsOf, 500m, 0, 0, null, 0.002m);
+		var open = OpenProposalSink.SerializeRecord(MakeProposal(0.01m, "fp"), AsOf, mode: "watch", strategy: "DC2", rank: 1);
 		Assert.False(WebullAnalytics.Analyze.ProposalSnapshot.IsProposalLine(autoexec));
 		Assert.False(WebullAnalytics.Analyze.ProposalSnapshot.IsProposalLine(tick));
 		Assert.True(WebullAnalytics.Analyze.ProposalSnapshot.IsProposalLine(open));
@@ -76,11 +78,11 @@ public class OpenProposalSinkTests
 	[Fact]
 	public void WriteJsonlIncludesRankAndInformational()
 	{
-		var json = OpenProposalSink.SerializeRecord(MakeProposal(0.01m, "fp1"), mode: "watch", rank: 1);
+		var json = OpenProposalSink.SerializeRecord(MakeProposal(0.01m, "fp1"), AsOf, mode: "watch", rank: 1);
 		Assert.Contains("\"rank\":1", json);
 		Assert.Contains("\"informational\":false", json);
 
-		var informational = OpenProposalSink.SerializeRecord(MakeProposal(0.01m, "fp2") with { Informational = true }, mode: "watch");
+		var informational = OpenProposalSink.SerializeRecord(MakeProposal(0.01m, "fp2") with { Informational = true }, AsOf, mode: "watch");
 		Assert.Contains("\"rank\":null", informational);
 		Assert.Contains("\"informational\":true", informational);
 	}
@@ -88,7 +90,7 @@ public class OpenProposalSinkTests
 	[Fact]
 	public void TickRecordCarriesTopCandidateAndGate()
 	{
-		var json = OpenProposalSink.SerializeTickRecord(mode: "watch", ticker: "SPY", strategy: "DC", spot: 750.12m, openCount: 0, mgmtCount: 1, topCandidate: MakeProposal(0.0008m, "fp1"), minScoreToOpen: 0.002m);
+		var json = OpenProposalSink.SerializeTickRecord(mode: "watch", ticker: "SPY", strategy: "DC", asOf: AsOf, spot: 750.12m, openCount: 0, mgmtCount: 1, topCandidate: MakeProposal(0.0008m, "fp1"), minScoreToOpen: 0.002m);
 		Assert.Contains("\"type\":\"tick\"", json);
 		Assert.Contains("\"ticker\":\"SPY\"", json);
 		Assert.Contains("\"strategy\":\"DC\"", json);
@@ -101,7 +103,7 @@ public class OpenProposalSinkTests
 	[Fact]
 	public void TickRecordWithNoCandidateHasNullTop()
 	{
-		var json = OpenProposalSink.SerializeTickRecord(mode: "watch", ticker: "SPY", strategy: "DC", spot: null, openCount: 0, mgmtCount: 0, topCandidate: null, minScoreToOpen: 0.002m);
+		var json = OpenProposalSink.SerializeTickRecord(mode: "watch", ticker: "SPY", strategy: "DC", asOf: AsOf, spot: null, openCount: 0, mgmtCount: 0, topCandidate: null, minScoreToOpen: 0.002m);
 		Assert.Contains("\"top\":null", json);
 		Assert.Contains("\"spot\":null", json);
 	}
@@ -115,12 +117,12 @@ public class OpenProposalSinkTests
 		var bear = new CascadeSetupEvaluation(CascadeRegime.BearCascade, 35, false, [], []);
 		var reading = new CascadeReading(CascadeRegime.BullCascade, bull, new Dictionary<CascadeRegime, CascadeSetupEvaluation> { [CascadeRegime.BullCascade] = bull, [CascadeRegime.BearCascade] = bear }, terrain, inputs, 65);
 
-		var json = OpenProposalSink.SerializeTickRecord("watch", "SPXW", "CASCADE", 7181m, 0, 0, null, 0.002m, reading, 7180.5m);
+		var json = OpenProposalSink.SerializeTickRecord("watch", "SPXW", "CASCADE", AsOf, 7181m, 0, 0, null, 0.002m, reading, 7180.5m);
 
 		Assert.Contains("\"cascade\":{\"spot\":7180.5,\"primary\":\"BullCascade\",\"trigger\":65,", json);
 		Assert.Contains("{\"setup\":\"BullCascade\",\"score\":67,\"gates\":true,\"factors\":[{\"name\":\"Short-Gamma Terrain\",\"points\":17},{\"name\":\"VWAP Breakout Tape\",\"points\":null}]}", json);
 		Assert.Contains("{\"setup\":\"BearCascade\",\"score\":35,\"gates\":false,\"factors\":[]}", json);
-		Assert.Contains("\"cascade\":null", OpenProposalSink.SerializeTickRecord("watch", "SPXW", "CASCADE", 7181m, 0, 0, null, 0.002m));
+		Assert.Contains("\"cascade\":null", OpenProposalSink.SerializeTickRecord("watch", "SPXW", "CASCADE", AsOf, 7181m, 0, 0, null, 0.002m));
 	}
 
 	[Fact]
@@ -128,8 +130,8 @@ public class OpenProposalSinkTests
 	{
 		// Repeats are never deduped in the JSONL — each Emit writes its own line. Serialization of the
 		// same proposal is field-stable (the ts differs, but the structural fields don't).
-		var a = OpenProposalSink.SerializeRecord(MakeProposal(0.01m, "fp1"), mode: "once");
-		var b = OpenProposalSink.SerializeRecord(MakeProposal(0.01m, "fp1"), mode: "once");
+		var a = OpenProposalSink.SerializeRecord(MakeProposal(0.01m, "fp1"), AsOf, mode: "once");
+		var b = OpenProposalSink.SerializeRecord(MakeProposal(0.01m, "fp1"), AsOf, mode: "once");
 		Assert.Contains("\"fingerprint\":\"fp1\"", a);
 		Assert.Contains("\"fingerprint\":\"fp1\"", b);
 	}

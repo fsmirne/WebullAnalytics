@@ -4,7 +4,7 @@
 Replays a baseline `wa ai backtest --fills-jsonl` ledger and, for every Open fill, buys `ratio × qty` single options struck at the
 diagonal's short-expiry break-even (snapped to the nearest listed strike), held until the lineage's final fill. The diagonal's own
 P&L is untouched (the hedge never changes the engine's exit decisions — a pure overlay), so the delta vs baseline is exactly the hedge's
-P&L. Prices are real ThetaData minute NBBO from quotes.db, looked up the way QuoteStoreCache does (latest print at-or-before the minute,
+P&L. Prices are real ThetaData minute NBBO from history.db, looked up the way QuoteStoreCache does (latest print at-or-before the minute,
 ≤ 5 min stale; empty/crossed prints = missing). Buy at mid + slip, sell at mid − slip, `fee` per contract per side; a hedge whose
 expiry is the exit date and exit is 16:00 settles at intrinsic.
 
@@ -17,7 +17,7 @@ Sides:   same     = call diagonal → call at the UPPER BE; put diagonal → put
 Expiry:  short = the diagonal's short-leg expiry (cheapest); long = its long-leg expiry
 Offset:  $ moved from the BE toward spot before snapping (0 = at the BE; the 10-15 guard's buffer was ~$2)
 
-MUST run under Windows python.exe (quotes.db is NTFS/WAL — never WSL python over /mnt/c). Pass Windows paths. Example:
+MUST run under Windows python.exe (history.db is NTFS/WAL — never WSL python over /mnt/c). Pass Windows paths. Example:
     python.exe scripts\\be_hedge_study.py --fills %LOCALAPPDATA%\\WebullAnalytics\\sweeps\\<run>\\fills.jsonl --sides same,opposite,both --expiries short,long --offsets 0,2 --csv-dir %LOCALAPPDATA%\\WebullAnalytics\\sweeps\\be_hedge
 """
 import argparse
@@ -104,7 +104,7 @@ def div_pv(divs, eval_date, expiry, r):
 
 
 class QuoteStore:
-    """Point lookups against quotes.db with QuoteStoreCache semantics (latest print at-or-before the minute, ≤ 5 min stale)."""
+    """Point lookups against history.db with QuoteStoreCache semantics (latest print at-or-before the minute, ≤ 5 min stale)."""
 
     def __init__(self, path):
         self.conn = sqlite3.connect(f'file:{path}?mode=ro', uri=True, timeout=60)
@@ -307,7 +307,7 @@ def write_csv(path, rows):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--fills', required=True, help='baseline --fills-jsonl ledger (Windows path)')
-    ap.add_argument('--db', default=str(DATA / 'quotes.db'))
+    ap.add_argument('--db', default=str(DATA / 'history.db'))
     ap.add_argument('--ratio', type=float, default=0.5, help='hedge contracts per diagonal contract')
     ap.add_argument('--sides', default='same', help='comma list of same|opposite|both')
     ap.add_argument('--expiries', default='short', help='comma list of short|long')

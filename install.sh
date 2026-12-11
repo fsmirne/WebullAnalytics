@@ -5,7 +5,6 @@
 #
 # Layout (XDG-compliant):
 #   ~/.local/bin/wa                            - executable (on PATH)
-#   ~/.local/bin/wa-scraper                    - chain-snapshot scraper (on PATH)
 #   ~/.local/share/WebullAnalytics/data/       - configs, history, intraday, etc.
 #
 # Program.BaseDir resolves to ~/.local/share/WebullAnalytics when its data/
@@ -26,7 +25,6 @@ echo " wa (Webull Analytics) Installer (Linux)"
 echo "============================================"
 echo
 echo "Executable:  $INSTALL_DIR/wa"
-echo "Scraper:     $INSTALL_DIR/wa-scraper"
 echo "Data dir:    $DATA_DIR"
 echo
 
@@ -38,11 +36,10 @@ if ! command -v dotnet &>/dev/null; then
     exit 1
 fi
 
-echo "Building self-contained executables..."
+echo "Building self-contained executable..."
 echo
 
 dotnet publish WebullAnalytics.csproj -c Release -r linux-x64 --self-contained true /p:PublishSingleFile=true
-dotnet publish WebullAnalytics.Scraper/WebullAnalytics.Scraper.csproj -c Release -r linux-x64 --self-contained true /p:PublishSingleFile=true
 
 echo
 echo "Build succeeded."
@@ -51,9 +48,8 @@ echo
 # Create install directory if it doesn't exist
 mkdir -p "$INSTALL_DIR"
 
-# Copy the executables. cp -f directly onto a RUNNING binary fails with ETXTBSY (a watch or the
-# scraper capturing until 16:05 holds the text segment), so copy to a temp name and rename over the
-# target instead: rename is atomic, always succeeds, and the running process keeps executing its
+# Copy the executable. cp -f directly onto a RUNNING binary fails with ETXTBSY (a running watch holds
+# the text segment), so copy to a temp name and rename over the target instead: rename is atomic, always succeeds, and the running process keeps executing its
 # (now-unlinked) old inode untouched. Same idea as install.bat's move-aside on Windows, minus the
 # .old leftovers — the unlinked inode is reclaimed when the old process exits. Running processes
 # still execute the OLD code until restarted; the install just stops being blocked by them.
@@ -62,21 +58,15 @@ cp -f "bin/Release/net10.0/linux-x64/publish/wa" "$INSTALL_DIR/wa.new"
 chmod +x "$INSTALL_DIR/wa.new"
 mv -f "$INSTALL_DIR/wa.new" "$INSTALL_DIR/wa"
 
-echo "Copying wa-scraper to $INSTALL_DIR..."
-cp -f "WebullAnalytics.Scraper/bin/Release/net10.0/linux-x64/publish/wa-scraper" "$INSTALL_DIR/wa-scraper.new"
-chmod +x "$INSTALL_DIR/wa-scraper.new"
-mv -f "$INSTALL_DIR/wa-scraper.new" "$INSTALL_DIR/wa-scraper"
-
 # Create the data dir at the XDG location the binary looks for at startup.
 echo "Creating data directory at $DATA_DIR..."
 mkdir -p "$DATA_DIR"
 
-# Publish the daily data-refresh script + its Python helpers alongside the wa executable so the
-# scheduled refresh runs self-contained from the install location (not the repo checkout).
-# daily_backfill.sh resolves these by its own path and the store via WA_DATA_DIR, so it works
-# from $INSTALL_DIR.
-echo "Publishing data-refresh scripts to $INSTALL_DIR..."
-cp -f scripts/daily_backfill.sh scripts/backfill_thetadata.py scripts/import_quotes_sqlite.py requirements.txt "$INSTALL_DIR/"
+# Publish the daily data-refresh script alongside the wa executable so the scheduled refresh runs
+# self-contained from the install location (not the repo checkout). It drives wa only (wa data backfill)
+# and finds the store via WA_DATA_DIR, so it works from $INSTALL_DIR.
+echo "Publishing data-refresh script to $INSTALL_DIR..."
+cp -f scripts/daily_backfill.sh "$INSTALL_DIR/"
 chmod +x "$INSTALL_DIR/daily_backfill.sh"
 
 # Add install directory to PATH if not already present
@@ -108,5 +98,4 @@ echo " Installation complete!"
 echo "============================================"
 echo
 echo "You can now run: wa"
-echo "Capture a day's chain snapshots with: wa-scraper SPXW"
 echo

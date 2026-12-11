@@ -17,6 +17,9 @@ internal static class WatchClock
 		return now.Date.AddTicks((sinceMidnight / interval.Ticks + 1) * interval.Ticks);
 	}
 
+	/// <summary>The last slot at or before <paramref name="now"/>: the decision instant of a tick that woke at or after its slot.</summary>
+	internal static DateTime SlotOf(DateTime now, TimeSpan interval) => now.Date.AddTicks((now - now.Date).Ticks / interval.Ticks * interval.Ticks);
+
 	/// <summary>The first slot at or after <paramref name="now"/>.</summary>
 	internal static DateTime SlotAtOrAfter(DateTime now, TimeSpan interval) => (now - now.Date).Ticks % interval.Ticks == 0 ? now : NextSlot(now, interval);
 

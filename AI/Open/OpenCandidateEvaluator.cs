@@ -44,12 +44,10 @@ internal sealed class OpenCandidateEvaluator
 	/// snapshot (a once-per-day near-money bid/ask sweep persisted in the derivative registry) to build the
 	/// real strike ladder. Off for the backtest (which sources real strikes from captured bars) and for unit
 	/// tests (so they neither hit the network nor touch the shared registry). Set by the live watch/scan paths.</param>
-	/// <param name="dividendsByRoot">Backtest-only per-root historical dividend schedules (from
-	/// <see cref="WebullAnalytics.AI.Backtest.HistoricalDividendCache"/>). When supplied, the scorer's
-	/// dividend adjustment uses the TRUE next ex-date as-of each eval date (drawn from this history)
-	/// instead of the event-cache's single stale forward-projected date — so backtest candidate scoring,
-	/// and therefore selection/fills, matches the dividend-aware live path and the quote source. Null in
-	/// live mode (the event-cache's next ex-date IS the real upcoming one there).</param>
+	/// <param name="dividendsByRoot">Backtest-only per-root dividend schedules (<see cref="WebullAnalytics.AI.Backtest.HistoricalDividendCache.BuildScheduleMapAsync"/>:
+	/// actual history plus <see cref="WebullAnalytics.Pricing.DividendProjection"/>). When supplied, the scorer's dividend is the schedule's next
+	/// ex-date after each eval date instead of the event cache's, which holds today's. Null live, where the event calendar holds Yahoo's declared
+	/// ex-date, or the same projection when none is declared.</param>
 	/// <param name="showAllScores">Scan-only gate override (`wa ai scan --all`): emit the top-N ranked
 	/// proposals even when their FinalScore is at or below <c>minScoreToOpen</c>. This is a real override, not a
 	/// display filter — the emitted proposals are ordinary ranked picks, so with <c>--submit</c> the auto-executor
@@ -71,13 +69,13 @@ internal sealed class OpenCandidateEvaluator
 		_dividendsByRoot = dividendsByRoot;
 	}
 
-	/// <summary>Replaces a ticker's event-cache dividend fields with the TRUE next ex-dividend as-of
-	/// <paramref name="asOf"/>, taken from the supplied historical schedule (<see cref="_dividendsByRoot"/>).
+	/// <summary>Replaces a ticker's event-calendar dividend fields with the next ex-dividend after
+	/// <paramref name="asOf"/>, taken from the supplied schedule (<see cref="_dividendsByRoot"/>).
 	/// For the ≤45-DTE structures the opener enumerates, the only ex-date that can fall inside any leg's
 	/// life is the first one strictly after the eval date — so a single corrected (date, amount) reproduces
 	/// the exact dividend the quote source windows per leg, while reusing the existing single-dividend
 	/// scorer plumbing. No-op (returns <paramref name="ev"/> unchanged) when no schedule is supplied for the
-	/// ticker — i.e. always in live mode, and for index roots in backtest. Earnings fields are preserved.</summary>
+	/// ticker: always live, and for index roots in the backtest. Earnings fields are preserved.</summary>
 	private TickerEvents? ApplyHistoricalDividend(TickerEvents? ev, string ticker, DateTime asOf)
 	{
 		if (_dividendsByRoot == null || !_dividendsByRoot.TryGetValue(ticker, out var schedule) || schedule.Count == 0)
@@ -440,10 +438,9 @@ internal sealed class OpenCandidateEvaluator
 			// moveSign, and intraday tape — via the shared static pipeline that wa analyze risk also calls.
 			// This is the single source of truth; having one code path guarantees identical bias values
 			// across the scanner and every inspector command.
-			// The tape is read at a minute boundary, excluding any bar still forming then, live and in the backtest alike. Backtest: the book
-			// instant (bar M complete at M+1:00, when the store's row-M book the minute prices from was struck). Live: the boundary the watch
-			// ticked on (WatchClock), so a live decision reads the bars the backtest's decision at the same instant reads.
-			var tapeAsOf = _backtestMode ? QuoteStoreCache.BookInstant(ctx.Now) : WatchClock.MinuteOf(ctx.Now);
+			// The tape is read at the decision instant (a minute boundary), excluding any bar still forming then, live and in the backtest
+			// alike, so a live decision reads the bars the backtest's decision at the same instant reads.
+			var tapeAsOf = ctx.Now;
 			var regimeComputation = await ComputeRegimeComponentsAsync(tickerGroup.Key, cfg, macroBias, tapeAsOf, _priceCache, GetOrCreateIntradayCache(), includeCurrentBar: false, cancellation);
 			var regimeComponents = regimeComputation.Components;
 			decimal BiasForDte(int dteCalendar) => RegimeAnalyzer.BlendBias(regimeComponents, cfg, dteCalendar);
@@ -518,11 +515,9 @@ internal sealed class OpenCandidateEvaluator
 			// asOf (= ctx.Now) — how much time the trade has left as of RIGHT NOW: DTE, shortYears for the
 			// EV/POP scenario grid, daysToTarget for the raw-score divisor. Uses the actual wall-clock time so
 			// that a Sunday scan says "5 days to Friday expiry," not "7 calendar days from Friday close."
-			// ivSolveAsOf — when the quotes were actually struck: ObservationInstant() = DateTime.Now during
-			// RTH, the previous session's close off-hours/weekends. The long-leg IV is back-solved by
-			// inverting its mid against this anchor so the solved IV matches what the market priced at close,
-			// regardless of when the scan runs. During RTH both anchors equal DateTime.Now — no difference.
-			var ivSolveAsOf = _backtestMode ? QuoteStoreCache.BookInstant(ctx.Now) : OptionMath.ObservationInstant();
+			// ivSolveAsOf — when the quotes were actually struck (EvaluationContext.QuotesAsOf). The long-leg IV is back-solved by
+			// inverting its mid against this anchor, so the solved IV matches what the market priced, whenever the scan runs.
+			var ivSolveAsOf = ctx.QuotesAsOf;
 
 			if (debug)
 			{

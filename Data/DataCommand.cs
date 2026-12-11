@@ -8,7 +8,7 @@ using WebullAnalytics.IO;
 namespace WebullAnalytics.Data;
 
 /// <summary>`wa data backup` — snapshot the AppData <c>data/</c> directory into a single <c>.tar.gz</c>.
-/// By default only the top-level files are archived, minus the quote store (<c>quotes.*</c>) — the
+/// By default only the top-level files are archived, minus the market-data stores (<c>history.db</c>, <c>live.db</c>) — the
 /// irreplaceable state (configs, proposals, orders — ~MBs); <c>--full</c> includes the quote store and
 /// the subdirectories too (oi/, intraday/, ... — 100+ GB of market data that can be re-pulled from its
 /// providers, far too much to duplicate in a daily backup).
@@ -24,7 +24,7 @@ internal sealed class DataBackupSettings : CommandSettings
 	public string? Output { get; set; }
 
 	[CommandOption("--full")]
-	[Description("Also back up the quote store (quotes.*) and the data subdirectories (oi/, intraday/, ... — 100+ GB of re-pullable market data). Default: settings only — the top-level data/ files (configs, proposals, orders) minus quotes.*.")]
+	[Description("Also back up the market-data stores (history.db, live.db) and the data subdirectories (oi/, intraday/, ... — 100+ GB of re-pullable market data). Default: settings only — the top-level data/ files (configs, proposals, orders) minus quotes.*.")]
 	public bool Full { get; set; }
 }
 
@@ -42,11 +42,11 @@ internal sealed class DataBackupCommand : AsyncCommand<DataBackupSettings>
 		var outputPath = settings.Output ?? DefaultOutputPath(settings.Full);
 		Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
 
-		AnsiConsole.MarkupLine($"[bold]Backing up[/] {Markup.Escape(dataDir)} {(settings.Full ? "[grey](full)[/]" : "[grey](settings only — pass --full to include quotes.* and subdirectories)[/]")}");
+		AnsiConsole.MarkupLine($"[bold]Backing up[/] {Markup.Escape(dataDir)} {(settings.Full ? "[grey](full)[/]" : "[grey](settings only — pass --full to include history.db, live.db and subdirectories)[/]")}");
 		AnsiConsole.MarkupLine($"  → {Markup.Escape(outputPath)}");
 
 		// Pre-scan the file list so the progress bar has a real total to estimate remaining time against.
-		var files = Directory.EnumerateFiles(dataDir, "*", settings.Full ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly).Where(path => settings.Full || !IsQuotesStoreFile(Path.GetFileName(path))).Select(path => (Path: path, Length: new FileInfo(path).Length)).ToList();
+		var files = Directory.EnumerateFiles(dataDir, "*", settings.Full ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly).Where(path => settings.Full || !IsMarketStoreFile(Path.GetFileName(path))).Select(path => (Path: path, Length: new FileInfo(path).Length)).ToList();
 		var uncompressedBytes = files.Sum(f => f.Length);
 		var fileCount = files.Count;
 
@@ -62,7 +62,7 @@ internal sealed class DataBackupCommand : AsyncCommand<DataBackupSettings>
 					var progress = ctx.AddTask($"compressing {fileCount:N0} file(s), {FormatBytes(uncompressedBytes)}", maxValue: Math.Max(1, uncompressedBytes));
 					await using var fileStream = File.Create(tmpPath);
 					await using var gzipStream = new GZipStream(fileStream, CompressionLevel.Optimal);
-					// Progress is counted on the tar byte flow INTO gzip — approximately the uncompressed payload — because TarWriter offers no per-file callbacks and a single huge entry (quotes.db) would otherwise pin the bar for most of the run.
+					// Progress is counted on the tar byte flow INTO gzip — approximately the uncompressed payload — because TarWriter offers no per-file callbacks and a single huge entry (history.db) would otherwise pin the bar for most of the run.
 					await using var countingStream = new ByteProgressStream(gzipStream, advanced => progress.Increment(advanced));
 					await using var tarWriter = new TarWriter(countingStream, leaveOpen: false);
 					foreach (var (path, _) in files)
@@ -97,10 +97,16 @@ internal sealed class DataBackupCommand : AsyncCommand<DataBackupSettings>
 		return Path.Combine(backupsDir, $"wa-data{(full ? "" : "-settings")}-{stamp}.tar.gz");
 	}
 
-	/// <summary>The quote store (quotes.db plus its WAL/SHM sidecars) lives at data/ top level but is 100+ GB
-	/// of re-pullable market data — exactly what the settings backup exists to avoid. Matched by name so
-	/// backup (exclude from the settings payload) and restore (never overlay) agree on what "settings" means.</summary>
-	internal static bool IsQuotesStoreFile(string fileName) => fileName.StartsWith("quotes.", StringComparison.OrdinalIgnoreCase);
+	/// <summary>The market-data stores at data/ top level, each with its WAL/SHM sidecars: <c>history.db</c> (100+ GB of re-pullable ThetaData) and
+	/// <c>live.db</c> (the recorded live books, ~80 MB a trading day) — exactly what the settings backup exists to avoid. <c>quotes.db</c> is
+	/// history.db's name in archives made before the 2026-12 rename. Matched by name so backup (exclude from the settings payload) and restore
+	/// (never overlay) agree on what "settings" means.</summary>
+	internal static bool IsMarketStoreFile(string fileName) => MarketStorePrefixes.Any(p => fileName.StartsWith(p, StringComparison.OrdinalIgnoreCase));
+
+	private static readonly string[] MarketStorePrefixes = ["history.db", "live.db", LegacyHistoryDbName];
+
+	/// <summary>history.db's file name before the 2026-12 rename, still inside older archives.</summary>
+	internal const string LegacyHistoryDbName = "quotes.db";
 
 	internal static string FormatBytes(long b)
 	{
@@ -118,8 +124,8 @@ internal sealed class DataBackupCommand : AsyncCommand<DataBackupSettings>
 /// directory first, then applies. A full archive swaps the whole <c>data/</c> dir in (the existing dir
 /// is renamed to <c>data.bak.<timestamp>/</c>); a settings-only payload — a settings backup, or any
 /// archive restored with <c>--settings</c> — is OVERLAID instead: only the top-level files are replaced
-/// (originals copied to <c>data.bak.<timestamp>/</c>) and the data subdirectories and quote store
-/// (<c>quotes.*</c>) are never touched, so restoring a daily settings backup can't displace 100+ GB of
+/// (originals copied to <c>data.bak.<timestamp>/</c>) and the data subdirectories and market-data stores
+/// (<c>history.db</c>, <c>live.db</c>) are never touched, so restoring a daily settings backup can't displace 100+ GB of
 /// market data or replace the live quote store with a stale copy. If <c>data/</c> already exists, either
 /// path refuses unless <c>--force</c> is passed.</summary>
 internal sealed class DataRestoreSettings : CommandSettings
@@ -133,7 +139,7 @@ internal sealed class DataRestoreSettings : CommandSettings
 	public bool Force { get; set; }
 
 	[CommandOption("--settings")]
-	[Description("Restore only the top-level setting files from the archive, leaving the data subdirectories and the quote store (quotes.*) untouched. Implied when the archive itself is settings-only.")]
+	[Description("Restore only the top-level setting files from the archive, leaving the data subdirectories and the market-data stores (history.db, live.db) untouched. Implied when the archive itself is settings-only.")]
 	public bool SettingsOnly { get; set; }
 }
 
@@ -201,7 +207,7 @@ internal sealed class DataRestoreCommand : AsyncCommand<DataRestoreSettings>
 							var name = entry.Name.Replace('\\', '/');
 							if (!name.StartsWith("data/")) continue;
 							var rel = name["data/".Length..];
-							if (rel.Length == 0 || rel.Contains('/') || DataBackupCommand.IsQuotesStoreFile(rel)) continue; // subdirectory content and the quote store — out of scope by design
+							if (rel.Length == 0 || rel.Contains('/') || DataBackupCommand.IsMarketStoreFile(rel)) continue; // subdirectory content and the quote store — out of scope by design
 							await entry.ExtractToFileAsync(Path.Combine(stagedDataDir, rel), overwrite: true, cancellation);
 						}
 					}
@@ -235,9 +241,9 @@ internal sealed class DataRestoreCommand : AsyncCommand<DataRestoreSettings>
 				foreach (var staged in Directory.EnumerateFiles(stagedDataDir))
 				{
 					cancellation.ThrowIfCancellationRequested();
-					// Old settings archives (pre quotes.* exclusion) captured the 100+ GB quote store at top
+					// Old settings archives (before the store exclusion) captured the 100+ GB quote store at top
 					// level — never let a settings overlay replace the live one with a stale copy.
-					if (DataBackupCommand.IsQuotesStoreFile(Path.GetFileName(staged))) continue;
+					if (DataBackupCommand.IsMarketStoreFile(Path.GetFileName(staged))) continue;
 					var target = Path.Combine(dataDir, Path.GetFileName(staged));
 					if (File.Exists(target))
 					{
@@ -260,6 +266,7 @@ internal sealed class DataRestoreCommand : AsyncCommand<DataRestoreSettings>
 				AnsiConsole.MarkupLine($"  [yellow]moved existing data/ →[/] {Markup.Escape(Path.GetFileName(bakDir))}");
 			}
 			Directory.Move(stagedDataDir, dataDir);
+			AdoptLegacyHistoryDb(dataDir);
 
 			var fileCount = 0;
 			long totalBytes = 0;
@@ -284,6 +291,19 @@ internal sealed class DataRestoreCommand : AsyncCommand<DataRestoreSettings>
 		if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WA_DATA_DIR"))) return Program.BaseDir;
 		if (Directory.Exists(Path.Combine(Program.BaseDir, "data"))) return Program.BaseDir;
 		return Program.CanonicalBaseDir() ?? Program.BaseDir;
+	}
+
+	/// <summary>A full archive made before the 2026-12 rename holds the history store as <c>quotes.db</c> (with its sidecars); renames each to
+	/// its <c>history.db</c> name so the restored store is the one every command opens. A no-op when there is no legacy file, or a history.db already.</summary>
+	internal static void AdoptLegacyHistoryDb(string dataDir)
+	{
+		if (File.Exists(Path.Combine(dataDir, "history.db"))) return;
+		foreach (var legacy in Directory.EnumerateFiles(dataDir, DataBackupCommand.LegacyHistoryDbName + "*"))
+		{
+			var renamed = Path.Combine(dataDir, "history.db" + Path.GetFileName(legacy)[DataBackupCommand.LegacyHistoryDbName.Length..]);
+			File.Move(legacy, renamed);
+			AnsiConsole.MarkupLine($"  [dim]renamed {Markup.Escape(Path.GetFileName(legacy))} → {Markup.Escape(Path.GetFileName(renamed))} (pre-rename archive)[/]");
+		}
 	}
 
 	private static string? FindLatestBackup(string baseDir)

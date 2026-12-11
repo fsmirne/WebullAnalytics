@@ -27,7 +27,7 @@ Each cell writes its own temp strategy file ai-config.SPY.<tag>.json (clone of t
 StopLoss/DeltaBand/TakeProfit set to the stage-1 winner and exactly one weight changed) and runs
 `--strategy <tag>`. Temp files are deleted at the end of a clean run.
 
-Runs SEQUENTIALLY — nothing else may touch quotes.db while this is live.
+Runs SEQUENTIALLY — nothing else may touch history.db while this is live.
 
 Run on Windows, pointing at stage 1's winner file:
   powershell -ExecutionPolicy Bypass -File .\scripts\backtest_sv_weights_sweep.ps1 `

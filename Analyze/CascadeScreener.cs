@@ -935,8 +935,8 @@ internal static class CascadeScreener
 	/// Builds a strictly causal historical chain for <c>wa analyze cascade --date</c>:
 	/// strips all 16:00 EOD prices/IVs/volumes from <paramref name="rawDayQuotes"/>, prices non-front expiries from
 	/// the prior trading day's snapshot (<c>priorDate &lt; asOfEt.Date</c>), and prices the front expiry from
-	/// <c>quotes.db</c> minute NBBO at <paramref name="asOfEt"/> (or prior-day ex-ante IVs when <paramref name="forceExante"/>
-	/// is set or <c>quotes.db</c> has no coverage).
+	/// <c>history.db</c> minute NBBO at <paramref name="asOfEt"/> (or prior-day ex-ante IVs when <paramref name="forceExante"/>
+	/// is set or <c>history.db</c> has no coverage).
 	/// </summary>
 	internal static Dictionary<string, OptionContractQuote> BuildCausalHistoricalChain(
 		string ticker,
@@ -980,7 +980,7 @@ internal static class CascadeScreener
 			}
 		}
 
-		// 2. Front expiry (0DTE / nearest): price from quotes.db minute NBBO at asOfEt, else prior-day ex-ante IV
+		// 2. Front expiry (0DTE / nearest): price from history.db minute NBBO at asOfEt, else prior-day ex-ante IV
 		int frontTimedCount = 0, frontExanteCount = 0;
 		if (frontExpiry != default)
 		{
@@ -1028,7 +1028,7 @@ internal static class CascadeScreener
 			? $"back-expiries priced from prior-day ({priorDate:yyyy-MM-dd}) settled IVs"
 			: "no prior-day snapshot for back-expiries";
 		provenanceNote = frontTimedCount > 0
-			? $"Front-expiry ({frontExpiry:yyyy-MM-dd}) IVs back-solved from minute NBBO at {asOfEt:HH:mm} ET (data/quotes.db, {frontTimedCount} contracts); {backDesc}."
+			? $"Front-expiry ({frontExpiry:yyyy-MM-dd}) IVs back-solved from minute NBBO at {asOfEt:HH:mm} ET (data/history.db, {frontTimedCount} contracts); {backDesc}."
 			: $"Front-expiry ({frontExpiry:yyyy-MM-dd}) priced from prior-day ex-ante IVs ({frontExanteCount} contracts); {backDesc}.";
 
 		return causal;
@@ -1069,7 +1069,7 @@ internal static class CascadeScreener
 	/// <summary>
 	/// Builds <see cref="CascadeInputs"/> as of <paramref name="asOfEt"/> (Eastern wall-clock time) using the
 	/// same data stores across <c>wa analyze cascade</c>, <c>wa ai watch</c>, and <c>wa ai backtest</c>.
-	/// Never writes to <c>quotes.db</c>.
+	/// Never writes to <c>history.db</c>.
 	/// </summary>
 	public static async Task<CascadeInputs> BuildInputsAsync(
 		string ticker,

@@ -3,7 +3,7 @@ namespace WebullAnalytics;
 /// <summary>The exchange time zone (America/New_York, DST-aware) and the conversions between it and UTC — the single place every
 /// ET-aware path resolves the zone, so no caller looks it up or re-derives a conversion idiom on its own.
 /// Storage conventions to keep straight when reading raw files: the intraday tape CSVs (data/intraday/{TICKER}/*.csv) stamp bars
-/// in UTC (header <c>timestamp_utc</c>, trailing Z), while quotes.db's <c>date</c>/<c>time_sec</c> are ET wall-clock
+/// in UTC (header <c>timestamp_utc</c>, trailing Z), while history.db's <c>date</c>/<c>time_sec</c> are ET wall-clock
 /// (see <see cref="QuoteRow"/>).</summary>
 internal static class MarketTime
 {

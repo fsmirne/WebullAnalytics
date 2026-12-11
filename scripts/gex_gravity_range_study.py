@@ -2,7 +2,7 @@
 """SPXW 0DTE gravity-distance -> intraday volatility study (pre-registered: scripts/gex_gravity_range_study.md).
 
 Assembles one row per session: 9:35 gravity distance + controls + rest-of-day range, then runs the
-pre-registered stats. MUST run with Windows python.exe (quotes.db WAL; WSL sqlite corrupts).
+pre-registered stats. MUST run with Windows python.exe (history.db WAL; WSL sqlite corrupts).
 
   python.exe scripts/gex_gravity_range_study.py --data-dir <data> assemble   -> writes gravity_range_daily.csv next to this script
   python.exe scripts/gex_gravity_range_study.py --data-dir <data> validate   -> replicates gravity vs the data/gex/SPXW live-log days
@@ -169,7 +169,7 @@ def assemble(data_dir):
     tape_dir = os.path.join(data_dir, "intraday", "SPXW")
     vix_dir = os.path.join(data_dir, "intraday", "VIX")
     rates = load_rates(data_dir)
-    conn = sqlite3.connect(os.path.join(data_dir, "quotes.db"))
+    conn = sqlite3.connect(os.path.join(data_dir, "history.db"))
     oi_days = sorted(f[:-6] for f in os.listdir(oi_dir) if f.endswith(".jsonl"))
     tape_days = sorted(f[:-4] for f in os.listdir(tape_dir) if f.endswith(".csv"))
     excl = {}
@@ -247,7 +247,7 @@ def validate(data_dir):
     """Replicate the 0DTE gravity against the data/gex/SPXW live-log snapshots (same-minute quotes + same-day OI)."""
     gex_dir = os.path.join(data_dir, "gex", "SPXW")
     rates = load_rates(data_dir)
-    conn = sqlite3.connect(os.path.join(data_dir, "quotes.db"))
+    conn = sqlite3.connect(os.path.join(data_dir, "history.db"))
     for fn in sorted(os.listdir(gex_dir)):
         if not fn.endswith(".jsonl"):
             continue

@@ -6,17 +6,17 @@ using System.ComponentModel;
 namespace WebullAnalytics.Data;
 
 /// <summary>Shared base for the `wa data` SQLite-maintenance commands (vacuum / optimize / check / stats).
-/// All of them act on the canonical minute-NBBO store (<c>data/quotes.db</c>) — the only SQLite database the
+/// All of them act on the canonical minute-NBBO store (<c>data/history.db</c>) — the only SQLite database the
 /// project keeps — but every command takes <c>--db</c> so the same plumbing works against a copy or a test
-/// store. A 60s busy-timeout is set on every connection because the scraper and the ThetaData backfill are
-/// concurrent writers; maintenance should wait for a lock rather than error out mid-run.</summary>
+/// store. A 60s busy-timeout is set on every connection because the ThetaData backfill may be
+/// writing; maintenance should wait for a lock rather than error out mid-run.</summary>
 internal abstract class DataDbSettings : CommandSettings
 {
 	[CommandOption("--db <path>")]
-	[Description("SQLite database to operate on. Default: data/quotes.db")]
+	[Description("SQLite database to operate on. Default: data/history.db")]
 	public string? Db { get; set; }
 
-	public string DbPath => Db ?? Program.ResolvePath("data/quotes.db");
+	public string DbPath => Db ?? Program.HistoryDbPath;
 }
 
 internal static class DataDb
@@ -63,11 +63,11 @@ internal static class DataDb
 	}
 }
 
-/// <summary>`wa data vacuum` — rebuild <c>data/quotes.db</c> to reclaim freelist pages and defragment, then
+/// <summary>`wa data vacuum` — rebuild <c>data/history.db</c> to reclaim freelist pages and defragment, then
 /// truncate the WAL. VACUUM rewrites the entire file, so on the multi-GB quote store it is slow and needs
 /// roughly the database's own size again in free temp space; it therefore skips when there is little to
-/// reclaim (pass <c>--force</c> to vacuum anyway, e.g. purely to defragment). Run it when the scraper and the
-/// nightly backfill are idle — a concurrent writer's lock will stall the rebuild.</summary>
+/// reclaim (pass <c>--force</c> to vacuum anyway, e.g. purely to defragment). Run it when the
+/// nightly backfill is idle — a concurrent writer's lock will stall the rebuild.</summary>
 internal sealed class DataVacuumSettings : DataDbSettings
 {
 	[CommandOption("--force")]
@@ -152,7 +152,7 @@ internal sealed class DataOptimizeCommand : AsyncCommand<DataOptimizeSettings>
 	}
 }
 
-/// <summary>`wa data check` — verify <c>data/quotes.db</c> is not corrupt. <c>PRAGMA integrity_check</c> reads
+/// <summary>`wa data check` — verify <c>data/history.db</c> is not corrupt. <c>PRAGMA integrity_check</c> reads
 /// every page and validates the b-tree structure (slow on the multi-GB store); <c>--quick</c> runs
 /// <c>quick_check</c>, which skips the more expensive index-vs-table cross-checks. A clean store prints "ok"
 /// and exits 0; any reported problem is listed and the command exits 1.</summary>
@@ -199,7 +199,7 @@ internal sealed class DataCheckCommand : AsyncCommand<DataCheckSettings>
 	}
 }
 
-/// <summary>`wa data stats` — a health readout for <c>data/quotes.db</c>. The default is all-cheap metadata:
+/// <summary>`wa data stats` — a health readout for <c>data/history.db</c>. The default is all-cheap metadata:
 /// on-disk size (file + WAL), page geometry, the freelist (i.e. how much a VACUUM would reclaim), journal
 /// mode, and a per-root summary from the small <c>sealed</c> table (finalized expiries). <c>--rows</c> adds
 /// the genuine row counts and per-root date coverage, which require a full scan of the multi-GB store and can

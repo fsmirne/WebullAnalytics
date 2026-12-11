@@ -18,10 +18,13 @@ public class ProposalReplayLoaderTests : IDisposable
 
 	/// <summary>An open record shaped like OpenProposalSink.SerializeRecord output. <paramref name="ts"/> carries an
 	/// explicit ET offset (-04:00) so the loader's ET conversion is machine-timezone-independent in tests.</summary>
+	/// <summary>The decision instant a watch writing at <paramref name="ts"/> records: the minute boundary it decided at.</summary>
+	private static string DecidedAt(string ts) => ts[..16] + ":00.0000000" + ts[27..];
+
 	private static string OpenRecord(string ts, string structure = "LongCalendar", int qty = 2, decimal finalScore = 0.5m, string? informational = null, bool blocked = false, string mode = "watch", decimal? capitalAtRisk = 143m, int rank = 1,
 		string legsJson = "[{\"action\":\"sell\",\"symbol\":\"SPY   260715C00620000\",\"qty\":2},{\"action\":\"buy\",\"symbol\":\"SPY   260814C00620000\",\"qty\":2}]",
-		string quotesJson = "[{\"symbol\":\"SPY   260715C00620000\",\"bid\":0.90,\"ask\":0.92},{\"symbol\":\"SPY   260814C00620000\",\"bid\":2.33,\"ask\":2.34}]", string? rationale = null)
-		=> $"{{\"type\":\"open\",\"ts\":\"{ts}\",\"mode\":\"{mode}\",\"rank\":{rank},{(rationale != null ? $"\"rationale\":\"{rationale}\"," : "")}{(informational != null ? $"\"informational\":{informational}," : "")}\"ticker\":\"SPY\",\"strategy\":\"TEST\",\"structure\":\"{structure}\",\"legs\":{legsJson},\"qty\":{qty},{(capitalAtRisk.HasValue ? $"\"capitalAtRisk\":{capitalAtRisk.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)}," : "")}\"finalScore\":{finalScore},\"cashReserveBlocked\":{(blocked ? "true" : "false")},\"diagnostic\":{{\"spotAtEvaluation\":620.5,\"probe\":{{\"legQuotes\":{quotesJson}}}}}}}";
+		string quotesJson = "[{\"symbol\":\"SPY   260715C00620000\",\"bid\":0.90,\"ask\":0.92},{\"symbol\":\"SPY   260814C00620000\",\"bid\":2.33,\"ask\":2.34}]", string? rationale = null, bool legacy = false)
+		=> $"{{\"type\":\"open\",\"ts\":\"{ts}\",{(legacy ? "" : $"\"asOf\":\"{DecidedAt(ts)}\",")}\"mode\":\"{mode}\",\"rank\":{rank},{(rationale != null ? $"\"rationale\":\"{rationale}\"," : "")}{(informational != null ? $"\"informational\":{informational}," : "")}\"ticker\":\"SPY\",\"strategy\":\"TEST\",\"structure\":\"{structure}\",\"legs\":{legsJson},\"qty\":{qty},{(capitalAtRisk.HasValue ? $"\"capitalAtRisk\":{capitalAtRisk.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)}," : "")}\"finalScore\":{finalScore},\"cashReserveBlocked\":{(blocked ? "true" : "false")},\"diagnostic\":{{\"spotAtEvaluation\":620.5,\"probe\":{{\"legQuotes\":{quotesJson}}}}}}}";
 
 	[Fact]
 	public void ReturnsEachTicksTopPickAtOrAfter0930InTimeOrder()
@@ -36,7 +39,7 @@ public class ProposalReplayLoaderTests : IDisposable
 		});
 		var (opens, warnings) = ProposalReplayLoader.Load(_path, Since, Until, new OpenerConfig { MinScoreToOpen = 0.1m });
 		Assert.Empty(warnings);
-		Assert.Equal(new[] { (new DateTime(2026, 7, 15, 9, 31, 2), 150m), (new DateTime(2026, 7, 15, 9, 32, 2), 170m), (new DateTime(2026, 7, 16, 10, 5, 0), 143m) },
+		Assert.Equal(new[] { (new DateTime(2026, 7, 15, 9, 31, 0), 150m), (new DateTime(2026, 7, 15, 9, 32, 0), 170m), (new DateTime(2026, 7, 16, 10, 5, 0), 143m) },
 			opens.Select(o => (o.OpenEt, o.CapitalAtRiskPerContract!.Value)));
 		Assert.Null(opens[0].Qty);   // sized from the replaying book, never at the real account's recorded qty
 		Assert.All(opens[0].Legs, l => Assert.Equal(1, l.Qty));
@@ -79,7 +82,7 @@ public class ProposalReplayLoaderTests : IDisposable
 			OpenRecord("2026-07-16T09:31:00.0000000-04:00", qty: 0),                                   // sized to 0 contracts: still a pick
 		});
 		var (opens, _) = ProposalReplayLoader.Load(_path, Since, Until, new OpenerConfig { MinScoreToOpen = 0.1m });
-		Assert.Equal(new[] { new DateTime(2026, 7, 15, 9, 31, 2), new DateTime(2026, 7, 16, 9, 31, 0) }, opens.Select(o => o.OpenEt));
+		Assert.Equal(new[] { new DateTime(2026, 7, 15, 9, 31, 0), new DateTime(2026, 7, 16, 9, 31, 0) }, opens.Select(o => o.OpenEt));
 	}
 
 	[Fact]
@@ -167,7 +170,7 @@ public class ProposalReplayLoaderTests : IDisposable
 		File.WriteAllLines(_path, new[] { OpenRecord("2026-07-15T13:31:02.0000000Z") });   // 09:31:02 ET during DST
 		var (opens, _) = ProposalReplayLoader.Load(_path, Since, Until, new OpenerConfig { MinScoreToOpen = 0.1m });
 		var open = Assert.Single(opens);
-		Assert.Equal(new DateTime(2026, 7, 15, 9, 31, 2), open.OpenEt);
+		Assert.Equal(new DateTime(2026, 7, 15, 9, 31, 0), open.OpenEt);
 	}
 
 	[Fact]
@@ -202,5 +205,26 @@ public class ProposalReplayLoaderTests : IDisposable
 		var (opens, warnings) = ProposalReplayLoader.Load(_path, Since, Until, new OpenerConfig { MinScoreToOpen = 0.1m });
 		Assert.Contains("replays no cascade:BearTrap pick", Assert.Single(warnings));
 		Assert.Equal(new[] { "cascade:BearCascade", ProposalReplayOpen.OpenerEntry }, opens.Select(o => o.Entry));
+	}
+
+	[Fact]
+	public void ARecordWithoutAsOf_BooksAtTheDecisionInstantItsBuildImplies()
+	{
+		// A July build decided partway through 09:31 on the forming bar: the nearest decision instant is 09:32.
+		File.WriteAllLines(_path, new[] { OpenRecord("2026-07-15T09:31:02.0000000-04:00", legacy: true) });
+		var (opens, _) = ProposalReplayLoader.Load(_path, Since, Until, new OpenerConfig { MinScoreToOpen = 0.1m });
+		Assert.Equal(new DateTime(2026, 7, 15, 9, 32, 0), Assert.Single(opens).OpenEt);
+	}
+
+	[Fact]
+	public void TwoTicksDecidingAtTheSameInstant_ReplayTheFirstOnly()
+	{
+		File.WriteAllLines(_path, new[]
+		{
+			OpenRecord("2026-07-15T12:20:06.0000000-04:00", capitalAtRisk: 150m, legacy: true),
+			OpenRecord("2026-07-15T12:20:58.0000000-04:00", capitalAtRisk: 170m, legacy: true),   // same minute: the same decision instant, 12:21
+		});
+		var (opens, _) = ProposalReplayLoader.Load(_path, Since, Until, new OpenerConfig { MinScoreToOpen = 0.1m });
+		Assert.Equal(150m, Assert.Single(opens).CapitalAtRiskPerContract);
 	}
 }

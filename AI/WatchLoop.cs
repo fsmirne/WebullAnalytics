@@ -125,7 +125,8 @@ internal sealed class AIWatchCommand : AsyncCommand<AIWatchSettings>
 		AIContext.ConfigureRawQuoteDump(settings.Dump);
 		var vendor = LiveQuoteSource.ResolveVendor(settings.Vendor);
 		var positions = AIContext.BuildLivePositionSource(config, settings.Account);
-		var quotes = AIContext.BuildLiveQuoteSource(vendor);
+		await using var books = LiveBookStore.Default();
+		var quotes = AIContext.BuildLiveQuoteSource(vendor, books);
 		var expiryRegimes = new Rules.ExpiryRegimeProvider();
 
 		// Auto-executors: turn proposals into real (or dry-run) order submissions. Both off by default;
@@ -197,7 +198,8 @@ internal sealed class AIWatchCommand : AsyncCommand<AIWatchSettings>
 
 			try
 			{
-				var now = DateTime.Now;
+				// The tick decides at its slot (the decision instant, a minute boundary at a 60 s interval), as the backtest decides at the bar's close.
+				var now = WatchClock.SlotOf(DateTime.Now, mgmtInterval);
 				// Layer-2: classify today's expiry-day regime once (first tick with a short dying today);
 				// one extra chain probe per day, only while the knob is on.
 				if (config.Rules.CloseBeforeShortExpiry.Regime.Enabled && !expiryRegimes.Has(config.Ticker, now.Date))

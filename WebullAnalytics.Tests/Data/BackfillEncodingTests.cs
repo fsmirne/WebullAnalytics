@@ -29,7 +29,7 @@ public class BackfillEncodingTests
 		Assert.Null(QuoteStoreSchema.EncodeOhlcv("SPY", 20261021, 20261019, 34200, 670, 'C', 1, 1, 1, double.NaN, 5, 1, 1));
 	}
 
-	// Reference values from scripts/backfill_thetadata.py back_solve_iv (numpy) on the same inputs. numpy's exp/log and .NET's Math.*
+	// Reference values from the retired Python backfill's back_solve_iv (numpy) on the same inputs. numpy's exp/log and .NET's Math.*
 	// can differ in the last ulp, which can flip a late halving, hence the 1e-12 relative tolerance rather than bit equality.
 	[Theory]
 	[InlineData(5.67, 765.26, 765.0, 6, 0.045, true, 0.1341182383429027)]

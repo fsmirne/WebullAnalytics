@@ -28,9 +28,9 @@ internal sealed class AICompareSettings : AISingleTickerSubcommandSettings
 	[Description("Per-leg-contract commission. Defaults from ticker, as in `wa ai backtest`.")]
 	public decimal? FeePerContract { get; set; }
 
-	[CommandOption("--quote-db <PATH>")]
-	[Description("Override the SQLite quote-store path (default data/quotes.db).")]
-	public string? QuoteDb { get; set; }
+	[CommandOption("--history-db <PATH>")]
+	[Description("Override the SQLite quote-store path (default data/history.db).")]
+	public string? HistoryDb { get; set; }
 
 	[CommandOption("--show-fills")]
 	[Description("Also print each path's fill ledger.")]
@@ -93,7 +93,7 @@ internal sealed class AICompareCommand : AsyncCommand<AICompareSettings>
 		if (settings.Since != null && since > requestedSince)
 			AnsiConsole.MarkupLine($"[yellow]The proposal log's first live pick is on {since:yyyy-MM-dd}: the window starts there instead of {requestedSince:yyyy-MM-dd}.[/]");
 
-		var env = await BacktestEnvironment.LoadAsync(config, since, until, settings.QuoteDb, BacktestEnvironment.DefaultIvHvPremium, smileEnabled: true, BacktestEnvironment.SameDayExpiryOnly(config, livePicks), cancellation);
+		var env = await BacktestEnvironment.LoadAsync(config, since, until, settings.HistoryDb, BacktestEnvironment.DefaultIvHvPremium, smileEnabled: true, BacktestEnvironment.SameDayExpiryOnly(config, livePicks), cancellation);
 		if (env == null) return 1;
 		var feePerContract = settings.FeePerContract ?? SimulatedBook.DefaultFeePerContractFor(config.Ticker);
 		var sizing = settings.Lots.HasValue ? $"[yellow]FIXED {settings.Lots} lot(s) — no compounding[/]" : $"start ${settings.StartingCash:N0} each, sized from each path's equity";

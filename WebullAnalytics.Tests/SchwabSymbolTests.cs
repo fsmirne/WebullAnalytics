@@ -36,7 +36,7 @@ public class SchwabSymbolTests
 			.ToList();
 		Assert.All(parsed, p => Assert.NotNull(p));
 
-		// The scraper keeps only contracts whose root == the requested ticker (ScraperLoop root filter).
+		// A chain keyed by the requested ticker must keep only contracts whose root matches it.
 		var spxwOnly = parsed.Where(p => string.Equals(p!.Root, "SPXW", System.StringComparison.OrdinalIgnoreCase)).ToList();
 		Assert.Equal(2, spxwOnly.Count);                 // both SPXW legs kept
 		Assert.All(spxwOnly, p => Assert.Equal("SPXW", p!.Root));

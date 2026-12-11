@@ -79,7 +79,7 @@ def assemble(data_dir):
     oi_dir = os.path.join(data_dir, "oi", "SPXW")
     tape_dir = os.path.join(data_dir, "intraday", "SPXW")
     rates = load_rates(data_dir)
-    conn = sqlite3.connect(os.path.join(data_dir, "quotes.db"))
+    conn = sqlite3.connect(os.path.join(data_dir, "history.db"))
     oi_days = sorted(f[:-6] for f in os.listdir(oi_dir) if f.endswith(".jsonl"))
     tape_days = sorted(f[:-4] for f in os.listdir(tape_dir) if f.endswith(".csv"))
     excl, rows_out = {}, []

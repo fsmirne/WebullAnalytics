@@ -12,7 +12,7 @@ _run_remaining_phases.ps1 - Chains the phases queued after the (wrong-base) stag
      sample (6 trades) to conclude from directly, hence this controlled same-config A/B instead.
 
 Waits for the currently-running (wrong-base) stage 2 driver to finish before starting, so nothing overlaps
-on quotes.db.
+on history.db.
 #>
 
 $ErrorActionPreference = 'Stop'

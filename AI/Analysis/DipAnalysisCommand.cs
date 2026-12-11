@@ -745,7 +745,7 @@ internal sealed class DipAnalysisCommand : AsyncCommand<DipAnalysisSettings>
 		}
 
 		AnsiConsole.MarkupLine($"\n[bold]{ticker} real-chain P&L[/]  Δ{s.Delta} width ${s.Width} 0DTE — priced {priced}, skipped {skipped} (no chain)");
-		if (priced == 0) { AnsiConsole.MarkupLine("[yellow]No scraped chains matched these round-trips. Run the scraper to accumulate days.[/]"); return; }
+		if (priced == 0) { AnsiConsole.MarkupLine("[yellow]No daily chain snapshot (data/oi) matched these round-trips; wa data backfill oi writes them.[/]"); return; }
 		var tbl = new Table().Border(TableBorder.Rounded);
 		foreach (var c in new[] { "Day", "Move%", "Naked $", "Vert $", "PutCr $", "entry->exit" }) tbl.AddColumn(c);
 		static string D0(decimal? v) => v.HasValue ? v.Value.ToString("+0;-0", CultureInfo.InvariantCulture) : "—";

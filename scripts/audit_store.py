@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Per-ticker completeness/defect audit of quotes.db — generalized from the SPY-only audit_fullperiod_data.py
+"""Per-ticker completeness/defect audit of history.db — generalized from the SPY-only audit_fullperiod_data.py
 (which is hardcoded to root='SPY' + SPY's $1 grid / ±10% band / 5-15,30-45 DTE). Data checks only (no engine/fills).
 
   H1 missing sessions   - no rows for a trading day (engine silently skips it)
@@ -34,7 +34,7 @@ ROOT = a.root.upper()
 
 DATA = Path(os.environ.get('WA_DATA_DIR') or (Path(os.environ['LOCALAPPDATA']) / 'WebullAnalytics' / 'data' if os.environ.get('LOCALAPPDATA')
        else next(iter(sorted(Path('/mnt/c/Users').glob('*/AppData/Local/WebullAnalytics/data'))), 'MISSING')))
-DB = Path(a.db) if a.db else DATA / 'quotes.db'
+DB = Path(a.db) if a.db else DATA / 'history.db'
 RTH_MIN = 380
 def d8(s): return int(s.replace('-', ''))
 def iso(v): s = str(v); return f'{s[:4]}-{s[4:6]}-{s[6:8]}'

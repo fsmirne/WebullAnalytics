@@ -92,11 +92,11 @@ internal sealed class AnalyzeGexSettings : AnalyzeBaseSettings
 
 	[CommandOption("--lookback <DAYS>")]
 	[DefaultValue(5)]
-	[Description("How many prior sessions the expiring-contracts activity panel scans (0 disables it). The panel reads the last N data/oi snapshots and lists contracts expiring on the analysis day (or the pinned --expiry) that showed unusual activity while they still had days to run: day volume ≥ 2× that day's OI (guaranteed opening flow, same rule as the unusual-opening-activity screen), or an OI jump ≥ 2× the prior standing OI between consecutive covered snapshots (catches positioning built on a day whose snapshot missed the expiry — the live scraper's files carry only the 0DTE chain until the nightly backfill supplements them). Default: 5.")]
+	[Description("How many prior sessions the expiring-contracts activity panel scans (0 disables it). The panel reads the last N data/oi snapshots and lists contracts expiring on the analysis day (or the pinned --expiry) that showed unusual activity while they still had days to run: day volume ≥ 2× that day's OI (guaranteed opening flow, same rule as the unusual-opening-activity screen), or an OI jump ≥ 2× the prior standing OI between consecutive covered snapshots (catches positioning built on a day with no snapshot listing the expiry, such as a missing day file). Default: 5.")]
 	public int Lookback { get; set; } = 5;
 
 	[CommandOption("--captured")]
-	[Description("--intraday only: price every bucket from the VENDOR-reported IVs/OI archived in data/iv (written by running-day analyze calls and wa-scraper's per-minute ivCapture) instead of the default source (minute-NBBO back-solve when the store covers the day, else the live chain). Buckets with no capture within half an interval are DROPPED, so the panel is purely vendor-surfaced — run the same command with and without the flag to compare NBBO-solved vs vendor-reported gamma terrain. Captures are matched to the --vendor in effect.")]
+	[Description("--intraday only: price every bucket from the VENDOR-reported IVs/OI archived in data/iv (written by running-day analyze calls and the cascade watch's reads) instead of the default source (minute-NBBO back-solve when the store covers the day, else the live chain). Buckets with no capture within half an interval are DROPPED, so the panel is purely vendor-surfaced — run the same command with and without the flag to compare NBBO-solved vs vendor-reported gamma terrain. Captures are matched to the --vendor in effect.")]
 	public bool Captured { get; set; }
 
 	[CommandOption("--view <MODE>")]
@@ -215,8 +215,7 @@ internal sealed class AnalyzeGexCommand : AsyncCommand<AnalyzeGexSettings>
 		var isOfflineHistorical = false;
 		ApiConfig? apiConfig = null;   // set on the live-fetch path; the running-day --intraday tape refresh reuses it
 
-		// A past --date is the chart as it stood at that instant, read from the session's data/oi snapshot (ThetaData backfill or the live
-		// scraper) — never a live fetch, which would be today's book wearing that instant's label. Only what was knowable then is used: the
+		// A past --date is the chart as it stood at that instant, read from the session's data/oi snapshot (wa data backfill oi) — never a live fetch, which would be today's book wearing that instant's label. Only what was knowable then is used: the
 		// snapshot's open interest is the pre-open OCC count (the prior session's close), its 16:00 prices/IVs/volumes are stripped, back
 		// expiries take the prior session's settled IVs, the front expiry its minute NBBO at the instant, every contract its volume traded
 		// up to the instant (the store's ohlcv tape), and spot the last complete minute bar. --intraday replays the whole --date session
@@ -254,7 +253,7 @@ internal sealed class AnalyzeGexCommand : AsyncCommand<AnalyzeGexSettings>
 		else if (pastInstant)
 		{
 			// A PAST --date with no captured snapshot can never be served by a live fetch (the chain would be
-			// today's book wearing that instant's label — and roots only the scraper ever covered, like SPCX, just
+			// today's book wearing that instant's label — and roots the live vendor no longer lists, like SPCX, just
 			// produce a confusing vendor 400). Fail fast and say what IS available instead.
 			var dir = Program.ResolvePath($"data/oi/{ticker}");
 			var available = Directory.Exists(dir)
@@ -263,7 +262,7 @@ internal sealed class AnalyzeGexCommand : AsyncCommand<AnalyzeGexSettings>
 			AnsiConsole.MarkupLine($"[red]No data/oi snapshot for {Markup.Escape(ticker)} on {asOf:yyyy-MM-dd} — a past --date renders only from a captured chain (no live fallback).[/]");
 			AnsiConsole.MarkupLine(available.Count > 0
 				? $"[dim]Available {Markup.Escape(ticker)} snapshot dates: {Markup.Escape(available.Count > 12 ? string.Join(", ", available.Take(3)) + $", … ({available.Count - 6} more) …, " + string.Join(", ", available.TakeLast(3)) : string.Join(", ", available))}.[/]"
-				: $"[dim]No snapshots exist under data/oi/{Markup.Escape(ticker)}/ at all — the ThetaData backfill and the live scraper are the writers.[/]");
+				: $"[dim]No snapshots exist under data/oi/{Markup.Escape(ticker)}/ at all — the ThetaData backfill (wa data backfill oi) writes them.[/]");
 			return 1;
 		}
 		else
@@ -591,11 +590,11 @@ internal sealed class AnalyzeGexCommand : AsyncCommand<AnalyzeGexSettings>
 	}
 
 	/// <summary>Loads a historical day's chain from a data/oi snapshot (the per-day full-chain JSONL written by
-	/// the ThetaData backfill / live scraper) into (spot, quotes) — OI + IV inlined for every contract, so the
+	/// the ThetaData backfill, or the retired wa-scraper) into (spot, quotes) — OI + IV inlined for every contract, so the
 	/// GEX heatmap computes off real captured data with no live fetch. Picks the first RTH (≥09:30 ET) record,
 	/// else the first line.</summary>
 	/// <summary>One data/oi snapshot record: underlying spot, the record's ET timestamp (16:00 for a backfilled EOD file, the
-	/// capture time for a scraper-written one) and the chain. Deconstructs to (Spot, Quotes) for the callers that need only those.</summary>
+	/// capture time for one the retired wa-scraper wrote) and the chain. Deconstructs to (Spot, Quotes) for the callers that need only those.</summary>
 	internal sealed record OiSnapshot(decimal? Spot, DateTime? TsEt, Dictionary<string, OptionContractQuote> Quotes)
 	{
 		public void Deconstruct(out decimal? spot, out Dictionary<string, OptionContractQuote> quotes) => (spot, quotes) = (Spot, Quotes);
@@ -877,9 +876,8 @@ internal sealed class AnalyzeGexCommand : AsyncCommand<AnalyzeGexSettings>
 	/// exclusion never shows them, yet that activity is exactly what matured into today's OI and therefore today's
 	/// gamma terrain. Two triggers per (session, contract), thresholds shared with the sibling: day volume ≥ 2× that
 	/// day's standing OI (arithmetically guaranteed opening flow), or ΔOI ≥ 2× prior OI into the next COVERED snapshot
-	/// (the settled evidence — it survives a trade day whose snapshot missed the expiry entirely: the live scraper
-	/// writes 0DTE-only files until the nightly ThetaData backfill supplements them, so ΔOI is measured between
-	/// consecutive snapshots that actually list the expiry and the cell names the session it landed on). The newest
+	/// (the settled evidence — it survives a trade day with no snapshot listing the expiry, such as a missing day file,
+	/// so ΔOI is measured between consecutive snapshots that actually list the expiry and the cell names the session it landed on). The newest
 	/// covered session settles against the chain this command is already looking at — skipped during the vendor's
 	/// overnight OI blackout, when live OI reads 0 chain-wide and every delta would be a fake collapse.</summary>
 	private static void RenderExpiryLookback(string ticker, Dictionary<string, OptionContractQuote> quotes, DateTime asOf, DateTime targetExpiry, int lookbackDays, bool chainHasOi)
@@ -895,7 +893,7 @@ internal sealed class AnalyzeGexCommand : AsyncCommand<AnalyzeGexSettings>
 		if (sessionDates.Count == 0) return;
 
 		// Per session: the target expiry's (volume, OI) book. A snapshot listing no contract for the expiry (the
-		// scraper's 0DTE-only files) is "uncovered": it contributes no volume rows and ΔOI spans across it.
+		// expiry was past the backfill's max DTE that day) is "uncovered": it contributes no volume rows and ΔOI spans across it.
 		var books = new List<(DateTime Day, Dictionary<string, (long Vol, long Oi)> Book)>();
 		var uncovered = new List<DateTime>();
 		foreach (var day in sessionDates)
@@ -913,7 +911,7 @@ internal sealed class AnalyzeGexCommand : AsyncCommand<AnalyzeGexSettings>
 		if (books.Count == 0) return;
 
 		// Terminal OI — what the flagged activity matured into. The analysis day's own data/oi snapshot goes in
-		// first (the scraper's morning capture spans the full ladder), then the chain the command is already
+		// first (a backfilled EOD snapshot spans the full ladder), then the chain the command is already
 		// rendering overlays it: a live fetch covers only ~maxStrikes around spot, so without the snapshot the
 		// far strikes — where unusual builds live — settle to n/a. OI is static intraday, so the two agree where
 		// they overlap; on the offline path quotes IS that snapshot and the overlay is a no-op.
@@ -951,8 +949,7 @@ internal sealed class AnalyzeGexCommand : AsyncCommand<AnalyzeGexSettings>
 				var oiHit = delta is { } d && d >= UnusualMinFloor && d >= UnusualMinRatio * Math.Max(oi, 1);
 				if (!volHit && !oiHit) continue;
 				// Attribute an OI build with no same-day volume evidence to the session(s) it must have traded in:
-				// the trading days between this snapshot and the next covered one (the gap the scraper's 0DTE-only
-				// files leave). A 8/14-snapshot row whose OI lands on 8/18 traded on Monday 8/17, and should read —
+				// the trading days between this snapshot and the next covered one (a missing day file leaves such a gap). A 8/14-snapshot row whose OI lands on 8/18 traded on Monday 8/17, and should read —
 				// and sort — as 8/17 activity, not as an 8/14 row with a mystery delta.
 				var gap = new List<DateTime>();
 				if (!volHit && nextDay.HasValue)
@@ -978,8 +975,8 @@ internal sealed class AnalyzeGexCommand : AsyncCommand<AnalyzeGexSettings>
 		// ladder, then volume.
 		foreach (var h in hits.OrderByDescending(h => Math.Max(h.Vol, h.Delta ?? 0)).Take(12).OrderBy(h => h.SortDay).ThenByDescending(h => h.P.Strike).ThenByDescending(h => h.Vol))
 		{
-			// A gap-attributed row has NO captured volume for its trade session — the snapshot that day was
-			// 0DTE-only. But opening ΔOI new contracts requires at least ΔOI contracts to trade, so the Volume
+			// A gap-attributed row has NO captured volume for its trade session — no snapshot that day
+			// lists the expiry. But opening ΔOI new contracts requires at least ΔOI contracts to trade, so the Volume
 			// and Vol/OI cells carry that inferred floor rather than the prior covered session's stale (and
 			// misleading) numbers.
 			var gapped = h.SortDay != h.Day;
@@ -996,7 +993,7 @@ internal sealed class AnalyzeGexCommand : AsyncCommand<AnalyzeGexSettings>
 					: "[dim]n/a[/]");
 		}
 		AnsiConsole.Write(table);
-		AnsiConsole.MarkupLine($"[dim]Contracts expiring {targetExpiry:M/d} that were unusually active while they still had days to run — this activity matured into today's OI, i.e. today's gamma terrain. Bold Vol/OI ≥ 2× = guaranteed opening flow that session. ΔOI = standing-interest change into the next covered snapshot (→date). A ~session row is a build attributed to the snapshot gap it traded in — that day's own chain was never captured, so its Volume and Vol/OI are inferred floors: opening ΔOI new interest takes at least ΔOI contracts traded. DIRECTION unknown without signed prints.{(uncovered.Count > 0 ? $" No {targetExpiry:M/d} coverage in: {string.Join(", ", uncovered.Select(u => u.ToString("M/d")))} (0DTE-only scraper file, pending backfill)." : "")}[/]");
+		AnsiConsole.MarkupLine($"[dim]Contracts expiring {targetExpiry:M/d} that were unusually active while they still had days to run — this activity matured into today's OI, i.e. today's gamma terrain. Bold Vol/OI ≥ 2× = guaranteed opening flow that session. ΔOI = standing-interest change into the next covered snapshot (→date). A ~session row is a build attributed to the snapshot gap it traded in — that day's own chain was never captured, so its Volume and Vol/OI are inferred floors: opening ΔOI new interest takes at least ΔOI contracts traded. DIRECTION unknown without signed prints.{(uncovered.Count > 0 ? $" No {targetExpiry:M/d} coverage in: {string.Join(", ", uncovered.Select(u => u.ToString("M/d")))} (no snapshot lists the expiry)." : "")}[/]");
 		AnsiConsole.WriteLine();
 	}
 
@@ -1583,8 +1580,8 @@ internal sealed class AnalyzeGexCommand : AsyncCommand<AnalyzeGexSettings>
 	/// across all hours; green = call-dominated, red = put-dominated. <paramref name="expiry"/> is usually
 	/// <paramref name="date"/>'s own 0DTE, but any later listed expiry works — on a root with no daily expirations
 	/// (SPCX and friends list Fridays only) that is the sole way to get this panel at all, and it reads as "where was
-	/// the 8/7 book's magnet sitting as Thursday traded". When the minute-quote store (data/quotes, written by the
-	/// wa-scraper / ThetaData sync) covers this expiry on this day, each bucket's IVs are back-solved from THAT
+	/// the 8/7 book's magnet sitting as Thursday traded". When the minute-quote store (data/history.db, written by the
+	/// ThetaData backfill) covers this expiry on this day, each bucket's IVs are back-solved from THAT
 	/// minute's NBBO mids instead of the morning snapshot's frozen values — the snapshot IVs age badly through a 0DTE
 	/// session (IV collapses intraday, sharpening gamma toward ATM), which is why a frozen-IV replay disagrees with
 	/// what the live command showed. On the RUNNING day (no minute store yet) the same time-matching runs off this
@@ -1605,8 +1602,8 @@ internal sealed class AnalyzeGexCommand : AsyncCommand<AnalyzeGexSettings>
 
 		// --exante deliberately pins prior-day IVs, so the time-matched minute quotes would defeat its purpose.
 
-		// This session's own chain captures (appended by every prior --intraday call and by wa-scraper's per-minute
-		// ivCapture). Loaded up front — before the interval fit — because they answer two independent questions:
+		// This session's own chain captures (appended by every prior --intraday call and by the cascade watch's
+		// reads). Loaded up front — before the interval fit — because they answer two independent questions:
 		// whether buckets can be rebuilt from as-seen vendor surfaces (running day / --captured, gated below), and
 		// whether the volume tape has data (captures carrying the volume column exist for the mapped expiry). The
 		// load itself is interval-independent; only the matching tolerance below depends on the bucket size.
@@ -1652,7 +1649,7 @@ internal sealed class AnalyzeGexCommand : AsyncCommand<AnalyzeGexSettings>
 		var rebuildFromCaptures = (liveChain || vendorIvs) && captureSlices != null;
 		if (vendorIvs && captureSlices == null)
 		{
-			AnsiConsole.MarkupLine($"[red]--captured: no data/iv/{ticker}/{date:yyyy-MM-dd}.csv capture rows from source '{Markup.Escape(source)}' cover the {expiry:yyyy-MM-dd} expiry. The archive is written by running-day `analyze gex` calls and wa-scraper's ivCapture.[/]");
+			AnsiConsole.MarkupLine($"[red]--captured: no data/iv/{ticker}/{date:yyyy-MM-dd}.csv capture rows from source '{Markup.Escape(source)}' cover the {expiry:yyyy-MM-dd} expiry. The archive is written by running-day `analyze gex` calls and the cascade watch's reads.[/]");
 			return;
 		}
 		var capturedMarks = new HashSet<TimeSpan>();
@@ -1685,7 +1682,7 @@ internal sealed class AnalyzeGexCommand : AsyncCommand<AnalyzeGexSettings>
 				if (atMark.Count > 0) { bucketQuotes = atMark; storeServed = true; storeMarks.Add(mark); }
 				// A bucket the store can't serve: on a PAST-date replay it drops (a frozen-IV cell among
 				// time-matched ones would mislead), but on the RUNNING day a partial store is the NORM — a
-				// mid-session scraper start would otherwise erase every already-watched morning column — so
+				// store that only covers part of the session would otherwise erase every already-watched morning column — so
 				// the bucket falls through to the capture slices, then stays provisional on the live fetch.
 				else if (!liveChain) { skipped.Add(mark); continue; }
 			}
@@ -1817,11 +1814,11 @@ internal sealed class AnalyzeGexCommand : AsyncCommand<AnalyzeGexSettings>
 			? $"[bold]{ticker}[/] 0DTE {date:yyyy-MM-dd} — intraday GEX gravity migration"
 			: $"[bold]{ticker}[/] {expiry:yyyy-MM-dd} expiry ({dte}DTE) as it traded on {date:yyyy-MM-dd} — intraday GEX gravity migration");
 		AnsiConsole.MarkupLine(minuteQuotes != null && !liveChain
-			? $"[dim]IVs: back-solved per bucket from REAL minute NBBO at or before each mark (data/quotes.db, {ticker} {expiry:yyyy-MM-dd} expiry on {date:yyyy-MM-dd}); OI fixed from the day's snapshot.[/]"
+			? $"[dim]IVs: back-solved per bucket from REAL minute NBBO at or before each mark (data/history.db, {ticker} {expiry:yyyy-MM-dd} expiry on {date:yyyy-MM-dd}); OI fixed from the day's snapshot.[/]"
 			: exante ? "[dim]IVs: frozen from the prior-day --exante values.[/]"
 			: vendorIvs ? $"[dim]IVs/OI: VENDOR-reported per bucket from the data/iv captures ({Markup.Escape(source)}); buckets without a capture within half an interval are dropped. Run without --captured for the NBBO-solved panel to compare against.[/]"
-			: liveChain ? $"[dim]IVs/OI running day: {storeMarks.Count} bucket(s) time-matched from minute NBBO (data/quotes.db, wa-scraper), {capturedMarks.Count} from this session's data/iv chain captures, {hours.Count - storeMarks.Count - capturedMarks.Count} provisional on the current live fetch (those reprice each call until coverage lands near them).[/]"
-			: $"[yellow]IVs: back-solved from the day's OI-snapshot mids — that snapshot is stamped at the CLOSE, so every column is priced off the session's OUTCOME and the early ones are not what was visible then. data/quotes.db has no {ticker} {expiry:yyyy-MM-dd} rows for {date:yyyy-MM-dd}; backfill it, or use --exante for prior-day IVs.[/]");
+			: liveChain ? $"[dim]IVs/OI running day: {storeMarks.Count} bucket(s) time-matched from minute NBBO (data/history.db), {capturedMarks.Count} from this session's data/iv chain captures, {hours.Count - storeMarks.Count - capturedMarks.Count} provisional on the current live fetch (those reprice each call until coverage lands near them).[/]"
+			: $"[yellow]IVs: back-solved from the day's OI-snapshot mids — that snapshot is stamped at the CLOSE, so every column is priced off the session's OUTCOME and the early ones are not what was visible then. data/history.db has no {ticker} {expiry:yyyy-MM-dd} rows for {date:yyyy-MM-dd}; backfill it, or use --exante for prior-day IVs.[/]");
 
 		var table = BuildColumnHeatmapTable("[bold]GEX (gamma)[/]", hours.Select(h => new HeatColumn($"{h.Mark:hh\\:mm}", $"{h.Spot:F2}", h.Cells, h.Gravity)).ToList(), allStrikes, wholeGrid, maxAbsNet, hours[^1].Spot);
 
@@ -1933,13 +1930,13 @@ internal sealed class AnalyzeGexCommand : AsyncCommand<AnalyzeGexSettings>
 			AnsiConsole.Write(table);
 		AnsiConsole.MarkupLine("[dim]Cell = net GEX recomputed at each bucket's spot against the day's fixed OI. [green]Green[/] = call-dominated, [red]red[/] = put-dominated, brightness ∝ |net|. Bold + underlined cell = that bucket's gravity strike (max gross gamma), also spelled out in the [bold]Gravity[/] row. [bold]Centroid[/] = gross-gamma-weighted mean strike (gravity without the argmax flicker); " + GexLegends.PullLegendMarkup + " Centroid and Pull aggregate every in-range strike, not just the displayed rows. [green]Wall·C[/]/[red]Wall·P[/] = the strike carrying the largest call/put GEX that bucket (per-side argmax — a big two-sided strike can be a wall yet net toward dim in the map)." + (liveLog.Count > 0 ? " [cyan]·live[/] rows = the gravity/walls logged in real time by live `analyze gex` runs (data/gex) nearest each bucket." : "") + "[/]");
 		if (tapeHours.Count > 0)
-			AnsiConsole.MarkupLine($"[dim]Volume tape = contracts TRADED per bucket ({(hasStoreTape ? "summed from the store's ohlcv minute bars (data/quotes.db, ThetaData); the first mark has no trailing window and stays empty" : "Δ of the captures' cumulative day volume; the first column is volume since the open")}), cell = net call−put Δvolume on the same color language as the gamma map — [green]green[/] = call-side flow, [red]red[/] = put-side. Which side traded, NOT which way: open/close and buy/sell need signed prints. [bold]Σvol[/] = total contracts that bucket across the window. The book is static intraday (OI settles overnight); this tape is the only live axis.[/]");
+			AnsiConsole.MarkupLine($"[dim]Volume tape = contracts TRADED per bucket ({(hasStoreTape ? "summed from the store's ohlcv minute bars (data/history.db, ThetaData); the first mark has no trailing window and stays empty" : "Δ of the captures' cumulative day volume; the first column is volume since the open")}), cell = net call−put Δvolume on the same color language as the gamma map — [green]green[/] = call-side flow, [red]red[/] = put-side. Which side traded, NOT which way: open/close and buy/sell need signed prints. [bold]Σvol[/] = total contracts that bucket across the window. The book is static intraday (OI settles overnight); this tape is the only live axis.[/]");
 		else if (liveChain && !hasTape)
-			AnsiConsole.MarkupLine("[dim]Volume tape unavailable: today's data/iv captures carry no volume column yet (added 2026-08-18 — restart wa-scraper to start recording; the tape appears from that minute on).[/]");
+			AnsiConsole.MarkupLine("[dim]Volume tape unavailable: today's data/iv captures carry no volume column (captures written before 2026-08-18 lack it).[/]");
 		if (withVexNow && vannaHours.Count > 0)
 			AnsiConsole.MarkupLine($"[dim]VEX panel = the mapped expiry's net vanna ($ dealer delta per vol point) recomputed at each bucket's spot, same quotes as the gamma columns{(vexAt != null ? $" (narrowed to the bucket nearest --time {vexAt:hh\\:mm})" : "")}. No gravity marker — vanna maps a hedging flow under an IV move, not a level. Full multi-expiry VEX: `analyze gex {Markup.Escape(ticker)}` without --intraday.[/]");
 		if (skipped.Count > 0 && vendorIvs)
-			AnsiConsole.MarkupLine($"[dim]{skipped.Count} bucket(s) without a vendor capture within {captureTolerance.TotalMinutes:F1} min dropped: {string.Join(", ", skipped.Select(s => s.ToString(@"hh\:mm")))} — denser coverage comes from wa-scraper's per-minute ivCapture or more frequent analyze runs.[/]");
+			AnsiConsole.MarkupLine($"[dim]{skipped.Count} bucket(s) without a vendor capture within {captureTolerance.TotalMinutes:F1} min dropped: {string.Join(", ", skipped.Select(s => s.ToString(@"hh\:mm")))} — denser coverage comes from more frequent analyze runs.[/]");
 		else if (skipped.Count > 0 && liveChain)
 			AnsiConsole.MarkupLine($"[dim]{skipped.Count} bucket(s) still ahead ({string.Join(", ", skipped.Select(s => s.ToString(@"hh\:mm")))}) — the session tape ends at {intradaySpots.Keys.Last():hh\\:mm} ET; re-run to extend the columns as the day unfolds.[/]");
 		else if (skipped.Count > 0)
@@ -1947,7 +1944,7 @@ internal sealed class AnalyzeGexCommand : AsyncCommand<AnalyzeGexSettings>
 	}
 
 	/// <summary>Time-matched real NBBO for one expiry's contracts, out of the canonical ThetaData minute store
-	/// <c>data/quotes.db</c> — the same source the backtest prices off, read through the same
+	/// <c>data/history.db</c> — the same source the backtest prices off, read through the same
 	/// <see cref="QuoteStoreCache"/> so the price scaling, the row-label convention and the staleness policy have
 	/// exactly one implementation. (The old per-ticker <c>data/quotes/*.csv</c> files this used to read were retired
 	/// by the quotes-only pivot; reading them meant silently falling back to close-stamped snapshot IVs on every
@@ -1978,7 +1975,7 @@ internal sealed class AnalyzeGexCommand : AsyncCommand<AnalyzeGexSettings>
 		/// the close.</summary>
 		public static IntradayQuoteSlice? Open(string ticker, DateTime date, DateTime expiry, IReadOnlyDictionary<string, OptionContractQuote> snapshot)
 		{
-			var dbPath = Program.ResolvePath("data/quotes.db");
+			var dbPath = Program.HistoryDbPath;
 			if (!File.Exists(dbPath)) return null;
 
 			var contracts = new List<OptionContractQuote>();
@@ -1998,15 +1995,14 @@ internal sealed class AnalyzeGexCommand : AsyncCommand<AnalyzeGexSettings>
 		}
 
 		/// <summary>The mapped expiry's contracts as of <paramref name="instantEt"/>, carrying real two-sided books
-		/// only: the store row labeled one minute earlier, which is the book struck AT the instant (<see cref="QuoteStoreCache.BookLag"/>);
-		/// the row labeled with the instant itself is struck a minute later. Empty when the store has nothing within the
+		/// only: the books struck at the instant (<see cref="QuoteStoreCache.NbboAt"/>). Empty when the store has nothing within the
 		/// staleness window — the caller drops that bucket rather than mixing a frozen-IV column in among time-matched ones.</summary>
 		public Dictionary<string, OptionContractQuote> At(DateTime instantEt)
 		{
 			var set = new Dictionary<string, OptionContractQuote>(StringComparer.OrdinalIgnoreCase);
 			foreach (var c in _contracts)
 			{
-				if (_cache.NbboAt(c.ContractSymbol, instantEt - QuoteStoreCache.BookLag) is not { } nbbo || nbbo.Bid <= 0m || nbbo.Ask <= 0m) continue;
+				if (_cache.NbboAt(c.ContractSymbol, instantEt) is not { } nbbo || nbbo.Bid <= 0m || nbbo.Ask <= 0m) continue;
 				// Both IV fields cleared: the minute's book is solved on its own (OptionMath.QuoteIv); a vendor IV left from the snapshot or a
 				// later live fetch would otherwise stand in for a book it was never quoted against.
 				set[c.ContractSymbol] = c with { Bid = nbbo.Bid, Ask = nbbo.Ask, ImpliedVolatility = null, VendorImpliedVolatility = null };
@@ -2023,7 +2019,7 @@ internal sealed class AnalyzeGexCommand : AsyncCommand<AnalyzeGexSettings>
 	internal static SortedDictionary<TimeSpan, Dictionary<decimal, (decimal C, decimal P)>> LoadStoreTape(string ticker, DateTime date, DateTime expiry)
 	{
 		var result = new SortedDictionary<TimeSpan, Dictionary<decimal, (decimal C, decimal P)>>();
-		var dbPath = Program.ResolvePath("data/quotes.db");
+		var dbPath = Program.HistoryDbPath;
 		if (!File.Exists(dbPath)) return result;
 		try
 		{

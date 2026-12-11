@@ -21,7 +21,7 @@ Sizing-neutral (--lots 1): closed-lifecycle P&L is additive, so PF / total / avg
 compounding curve. Rank here, then confirm the winner's drawdown at the real balance separately (phase 2, one run,
 no --lots, --starting-cash 50000).
 
-Runs SEQUENTIALLY (concurrent backtests contend on quotes.db). Nothing else may run a backtest while this is live.
+Runs SEQUENTIALLY (concurrent backtests contend on history.db). Nothing else may run a backtest while this is live.
 Point -Wa at the FIXED binary: either the pinned dev build (...\.sweep-bin\wa.dll, needs -Dotnet) or the installed
 wa.exe AFTER running install.bat to deploy the --exhaust flag.
 

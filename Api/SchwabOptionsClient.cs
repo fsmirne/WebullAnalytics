@@ -52,7 +52,7 @@ internal static class SchwabOptionsClient
 	/// <param name="strikeCount">When > 0, asks Schwab to return only this many strikes around the
 	/// at-the-money price (per expiration) instead of the full <c>range=ALL</c> ladder. A caller that only
 	/// needs near-money strikes (e.g. <c>analyze gex</c>) sets this so the common case is a single small
-	/// request; 0 keeps the full ladder (what the scraper's backtest snapshot wants). Either way the body
+	/// request; 0 keeps the full ladder (what the opener's bootstrap and the live.db recording want). Either way the body
 	/// cap is enforced by the adaptive date-range split below, so no caller can 502.</param>
 	public static async Task<(decimal? Spot, IReadOnlyList<OptionContractQuote> Quotes)> FetchChainAsync(
 		string accessToken, string root, DateOnly fromExpiry, DateOnly toExpiry, CancellationToken ct, int strikeCount = 0)
@@ -104,7 +104,7 @@ internal static class SchwabOptionsClient
 	/// at once and merges them, remembering the narrower span (<see cref="FittingSpanDays"/>) for the next fetch.
 	/// Self-tunes to chain density: sparse equities resolve in one call, a 45-DTE $SPX
 	/// request splits until each chunk fits — full strike coverage preserved, no per-ticker tuning, and no
-	/// caller (analyze gex or the scraper, at any <c>--max-dte</c>) can overflow. Null when a request failed.</summary>
+	/// caller (analyze gex or the watch, at any window) can overflow. Null when a request failed.</summary>
 	private static async Task<(decimal? Spot, IReadOnlyList<OptionContractQuote> Quotes)?> FetchChainRangeAsync(
 		string accessToken, string symbol, DateOnly from, DateOnly to, int strikeCount, CancellationToken ct)
 	{
@@ -273,7 +273,7 @@ internal static class SchwabOptionsClient
 			}
 		}
 
-		// During RTH (09:30–close ET), keep top-level underlyingPrice unchanged so live scan/watch/scraper loops
+		// During RTH (09:30–close ET), keep top-level underlyingPrice unchanged so live scan/watch loops
 		// see the exact same live underlying mark as before. Outside RTH, inspect the option book itself to detect
 		// whether the option quotes are live (e.g. premarket GTH / OPRA quotes already pricing the extended-hours
 		// underlying level) or frozen at the regular-session 16:00 close:

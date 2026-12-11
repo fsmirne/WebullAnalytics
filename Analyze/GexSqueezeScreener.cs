@@ -65,7 +65,7 @@ internal sealed record SqueezeReading(SqueezeSide Side, int Score, string Band, 
 /// <item><description>Gamma regime (25) — how far spot sits below the gamma flip (dealers net short gamma, hedging amplifies moves), ramped linearly over ±<see cref="RegimeRampMoves"/> daily moves so crossing the flip by pennies moves the score a few points, not 25.</description></item>
 /// <item><description>Wall proximity (25) — distance to the call wall (bullish) / put wall (bearish) ahead of spot, in daily expected moves.</description></item>
 /// <item><description>Flow alignment (25) — delta-weighted call-vs-put day volume. Volume is unsigned: it says which side traded, not who bought.</description></item>
-/// <item><description>Volume confirm (20) — the front expiry's volume over the last ~15 minutes (data/iv captures) vs the median of the same clock window over recent sessions (quotes.db ohlcv). Option volume is U-shaped through the day, so comparing against the session's own average would read every midday lull as deceleration; the session average is only the fallback when the store has too little history.</description></item>
+/// <item><description>Volume confirm (20) — the front expiry's volume over the last ~15 minutes (data/iv captures) vs the median of the same clock window over recent sessions (history.db ohlcv). Option volume is U-shaped through the day, so comparing against the session's own average would read every midday lull as deceleration; the session average is only the fallback when the store has too little history.</description></item>
 /// <item><description>ΔOI alignment (5) — delta-weighted call-vs-put open-interest change since the prior data/oi snapshot.</description></item>
 /// </list>
 /// A factor without data is dropped from the denominator, and an incomplete reading is capped at "Likely" so a missing
@@ -138,8 +138,8 @@ internal static class GexSqueezeScreener
 	/// Σ|ΔOI|·|Δ|, with |Δ| taken from the PRIOR snapshot (<see cref="PriorContract.AbsDelta"/>). OI is fixed for the session, so the
 	/// factor must be too: weighting by today's delta re-weighted the same overnight change on every spot tick — 0DTE deltas swing
 	/// hardest near expiry, and they carry much of the change (−0.16 → −0.32 in 26 minutes on 2026-10-08). Contracts missing from
-	/// the prior snapshot are skipped, not read as fresh listings — the live scraper's snapshots carry only the 0DTE chain until the
-	/// nightly backfill completes them, so absence is not evidence of zero.</summary>
+	/// the prior snapshot are skipped, not read as fresh listings — a contract beyond the backfill's max DTE that day is absent without
+	/// having zero OI, so absence is not evidence of zero.</summary>
 	public static decimal? DeltaOiShare(IEnumerable<GexContributor> contributors, IReadOnlyDictionary<(DateTime Expiry, decimal Strike, bool IsCall), PriorContract> prior) =>
 		Share(contributors.Where(c => prior.ContainsKey((c.Expiry, c.Strike, c.IsCall))).Select(c =>
 		{
@@ -285,12 +285,12 @@ internal static class GexSqueezeScreener
 	private static SqueezeFactor VolumeFactor(VolumePace? pace)
 	{
 		const string name = "Volume Confirm";
-		if (pace == null) return new SqueezeFactor(name, VolumeMax, null, SetupMark.Unknown, $"Volume pace n/a — needs two data/iv captures ≥{RecentWindow.TotalMinutes:F0} min apart (re-run, or keep wa-scraper running)");
+		if (pace == null) return new SqueezeFactor(name, VolumeMax, null, SetupMark.Unknown, $"Volume pace n/a — needs two data/iv captures ≥{RecentWindow.TotalMinutes:F0} min apart (re-run analyze)");
 		var points = (int)Math.Round(VolumeMax * Math.Clamp((pace.Ratio - VolumeZeroRatio) / (VolumeFullRatio - VolumeZeroRatio), 0m, 1m), MidpointRounding.AwayFromZero);
 		var window = $"{pace.ReferenceTs:hh\\:mm}→{pace.AnchorTs:hh\\:mm}";
 		var basis = pace.Basis == VolumeBasis.SameWindowHistory
 			? $"{pace.Ratio:F2}x the median {window} volume of the last {pace.Sessions} sessions"
-			: $"{pace.Ratio:F2}x the session-average pace, {window} — fewer than {MinBaselineSessions} prior sessions in quotes.db for this window";
+			: $"{pace.Ratio:F2}x the session-average pace, {window} — fewer than {MinBaselineSessions} prior sessions in history.db for this window";
 		if (pace.Ratio >= VolumeAcceleratingRatio) return new SqueezeFactor(name, VolumeMax, points, SetupMark.Pass, $"Visible flow accelerating ({basis})");
 		if (pace.Ratio >= VolumeZeroRatio) return new SqueezeFactor(name, VolumeMax, points, SetupMark.Warn, $"Flow about normal ({basis})");
 		return new SqueezeFactor(name, VolumeMax, points, SetupMark.Fail, $"Flow below normal ({basis})");

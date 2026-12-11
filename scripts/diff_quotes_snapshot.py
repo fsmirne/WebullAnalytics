@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Diff a quotes.db snapshot against the live store for one session date — the same-day-vs-next-day
+"""Diff a history.db snapshot against the live store for one session date — the same-day-vs-next-day
 ThetaData reproducibility check. Snapshot is created by copying all rows for a (root, date) into a
 standalone db with the same schema (see sweeps/quotes_snapshot_20260721_sameday.db, taken 2026-07-22
 before the next-day re-pull replaced the unsealed expiries).
@@ -13,9 +13,9 @@ from pathlib import Path
 
 snap_path, d8 = sys.argv[1], int(sys.argv[2])
 root = sys.argv[3] if len(sys.argv) > 3 else 'SPY'
-# WA_DATA_DIR -> LOCALAPPDATA (native Windows Python — the preferred host for quotes.db work: NTFS-native I/O and same-OS WAL locking as wa.exe) -> WSL /mnt/c fallback.
+# WA_DATA_DIR -> LOCALAPPDATA (native Windows Python — the preferred host for history.db work: NTFS-native I/O and same-OS WAL locking as wa.exe) -> WSL /mnt/c fallback.
 DATA = Path(os.environ.get('WA_DATA_DIR') or (Path(os.environ['LOCALAPPDATA']) / 'WebullAnalytics' / 'data' if os.environ.get('LOCALAPPDATA') else next(iter(sorted(Path('/mnt/c/Users').glob('*/AppData/Local/WebullAnalytics/data'))), 'MISSING-set-WA_DATA_DIR')))
-store = sqlite3.connect(f'file:{(DATA / "quotes.db").as_posix()}?mode=ro', uri=True)
+store = sqlite3.connect(f'file:{(DATA / "history.db").as_posix()}?mode=ro', uri=True)
 snap = sqlite3.connect(f'file:{snap_path}?mode=ro', uri=True)
 exps = [r[0] for r in snap.execute("select distinct expiry from quotes order by expiry")]
 tot_v = tot_rows = 0

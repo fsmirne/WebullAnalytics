@@ -14,7 +14,7 @@ It answers "does taking profit help, and at what %?".
 Sizing-neutral (--lots 1): closed-lifecycle P&L is additive, so PF / total / avg measure per-trade EDGE, not
 a compounding curve. Rank here, then confirm the winner's drawdown at the real balance separately.
 
-Runs SEQUENTIALLY (concurrent backtests contend on quotes.db). Nothing else may run a backtest while this is
+Runs SEQUENTIALLY (concurrent backtests contend on history.db). Nothing else may run a backtest while this is
 live. Point -Wa at the FIXED binary: either the pinned dev build (…\.sweep-bin\wa.dll, needs -Dotnet) or the
 installed wa.exe AFTER running install.bat to deploy the fix + the new --tp-pct flag.
 

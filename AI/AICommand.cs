@@ -222,8 +222,9 @@ internal static class AIContext
 		return new LivePositionSource(account, trades, feeLookup);
 	}
 
-	internal static IQuoteSource BuildLiveQuoteSource(QuoteVendor vendor) =>
-		new LiveQuoteSource(vendor);
+	/// <param name="recorder">The watch and scan record the chains their decisions were scored on (<see cref="LiveBookStore"/>); other commands pass none.</param>
+	internal static IQuoteSource BuildLiveQuoteSource(QuoteVendor vendor, LiveBookStore? recorder = null) =>
+		new LiveQuoteSource(vendor, recorder);
 
 	/// <summary>Arms (or disarms) the Webull client's one-shot raw-response dump for this run. Routed through
 	/// here so the only dependency on <c>WebullAnalytics.Api</c> stays in this file.</summary>
@@ -439,10 +440,12 @@ internal sealed class AIScanCommand : AsyncCommand<AIScanSettings>
 		AIContext.ConfigureRawQuoteDump(settings.Dump);
 		var vendor = LiveQuoteSource.ResolveVendor(settings.Vendor);
 		var positions = AIContext.BuildLivePositionSource(config, settings.Account);
-		var quotes = AIContext.BuildLiveQuoteSource(vendor);
+		await using var books = LiveBookStore.Default();
+		var quotes = AIContext.BuildLiveQuoteSource(vendor, books);
 		AnsiConsole.MarkupLine($"[dim]quote source: {LiveQuoteSource.VendorName(vendor)}[/]");
 
-			var now = DateTime.Now;
+			// A scan decides at the minute boundary it runs in (its decision instant), as a watch tick decides at its slot.
+			var now = WatchClock.MinuteOf(DateTime.Now);
 			var priceCache = new Replay.HistoricalPriceCache();
 			// Apply the live 13-week T-bill risk-free rate before pricing (opener IV back-solve + BS read
 			// OptionMath.RiskFreeRate); keeps scan, watch and analyze-risk consistent.
@@ -624,7 +627,7 @@ internal sealed class AIScanCommand : AsyncCommand<AIScanSettings>
 			var openSink = new OpenProposalSink(config.LogLevel, config.Ticker, config.Strategy, mode: "scan", suggestPricing: settings.Pricing, ascii: settings.UseTextOutput);
 			var openEvaluator = new OpenCandidateEvaluator(config, quotes, settings.Pricing, priceCache, backtestMode: true, dividendsByRoot: dividendsByRoot, showAllScores: settings.All, placeEventVetoed: settings.SubmitOverride);
 			var openResults = await openEvaluator.EvaluateAsync(ctx, cancellation);
-			for (var i = 0; i < openResults.Count; i++) openSink.Emit(openResults[i], rank: i + 1);
+			for (var i = 0; i < openResults.Count; i++) openSink.Emit(openResults[i], asOf, rank: i + 1);
 			openCount = openResults.Count;
 			// Theoretical mode bypasses the management executor — no live positions in scope, so the
 			// rule engine had nothing to react to. Opener executor still fires so the user can validate
@@ -727,9 +730,9 @@ internal sealed class AIBacktestSettings : AISingleTickerSubcommandSettings
 	[Description("Starting cash balance. Default: 10000.")]
 	public decimal StartingCash { get; set; } = 10000m;
 
-	[CommandOption("--quote-db <PATH>")]
-	[Description("Override the SQLite quote-store path (default data/quotes.db). For ad-hoc runs against an alternate store; the canonical DB is built/kept current by scripts/import_quotes_sqlite.py + the daily backfill.")]
-	public string? QuoteDb { get; set; }
+	[CommandOption("--history-db <PATH>")]
+	[Description("Override the SQLite quote-store path (default data/history.db). For ad-hoc runs against an alternate store; the canonical DB is built and kept current by wa data backfill quotes (run nightly by the daily backfill).")]
+	public string? HistoryDb { get; set; }
 
 	[CommandOption("--fee-per-contract <AMOUNT>")]
 	[Description("Per-leg-contract commission. Defaults from ticker: $1.14 for SPX/SPXW (and other cash-settled indexes), $0.55 for XSP, $1.30 for NDX, $0.05 for everything else (Webull ETFs/equities incl. IWM).")]
@@ -1024,7 +1027,7 @@ internal sealed class AIBacktestCommand : AsyncCommand<AIBacktestSettings>
 		}
 
 		// Backtest is offline — the caches MUST already cover [since, until]. Run `wa ai history <ticker>` first.
-		var env = await Backtest.BacktestEnvironment.LoadAsync(config, since, until, settings.QuoteDb, settings.IvHvPremium, settings.Smile == "static", Backtest.BacktestEnvironment.SameDayExpiryOnly(config, replayOpens), cancellation);
+		var env = await Backtest.BacktestEnvironment.LoadAsync(config, since, until, settings.HistoryDb, settings.IvHvPremium, settings.Smile == "static", Backtest.BacktestEnvironment.SameDayExpiryOnly(config, replayOpens), cancellation);
 		if (env == null) return 1;
 		var feePerContract = settings.FeePerContract ?? Backtest.SimulatedBook.DefaultFeePerContractFor(settings.Ticker);
 		var runner = env.NewRunner(config, settings.StartingCash, feePerContract, settings.TopPerStep, settings.Lots, pricingMode: settings.Pricing, cross: settings.Cross, scanStride: settings.ScanStride, cascadeCadenceMinutes: settings.Cadence, cascadeRecache: settings.Recache, splitStructures: settings.Split, replayOpens: replayOpens, oracle: settings.Oracle, profile: settings.Profile);

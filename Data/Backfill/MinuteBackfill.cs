@@ -19,7 +19,7 @@ internal sealed record MinuteDataset(string Name, string Table, string StagingTa
 /// <param name="Supplement">Additive patch mode (quotes only): pull sealed expiries too, INSERT OR IGNORE straight into the live table, never delete or (re)seal.</param>
 internal sealed record MinuteBackfillOptions(IReadOnlyList<(string Ticker, int Dte)> Tickers, DateOnly Start, DateOnly End, int ChunkDays, int Concurrency, double Band, bool Supplement);
 
-/// <summary>The minute pull into <c>data/quotes.db</c> — a port of scripts/backfill_thetadata.py's --quotes / --ohlcv modes, rule for
+/// <summary>The minute pull into <c>data/history.db</c> — a port of the retired Python backfill's --quotes / --ohlcv modes, rule for
 /// rule. The unit of work is one expiration (ThetaData's minute endpoints take a single expiration per multi-day request) across its
 /// DTE window, pulled in small windows into the staging table and promoted into the live table in one transaction once complete, so
 /// an abort never leaves an expiry half-rebuilt. Resume is seal-driven: sealed (final) expirations are skipped, unsealed ones —

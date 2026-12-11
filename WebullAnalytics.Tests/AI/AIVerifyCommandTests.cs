@@ -16,6 +16,7 @@ public class AIVerifyCommandTests
 		decimal? repIv = null) =>
 		new(
 			TimestampEt: timestamp ?? new DateTime(2026, 11, 18, 9, 30, 0),
+			DecisionEt: LiveRecordClock.LegacyDecisionInstant(timestamp ?? new DateTime(2026, 11, 18, 9, 30, 0)),
 			Structure: structure,
 			Legs: legs,
 			Spot: spot,
@@ -203,11 +204,11 @@ public class AIVerifyCommandTests
 	[Fact]
 	public void LateWatchNote_NamesAWatchThatStartedLateAndTheOpenItNeverSaw()
 	{
-		var open = new TimeSpan(9, 30, 0);
-		var bt = MakeBtOpen("LongDiagonal", [], timestamp: new DateTime(2026, 12, 2, 9, 30, 0));
-		Assert.Equal("watch started 09:53, bt opened 09:30 unseen", AIVerifyCommand.LateWatchNote([new TimeSpan(9, 53, 0), new TimeSpan(9, 54, 0)], open, bt));
-		Assert.Equal("watch started 09:53", AIVerifyCommand.LateWatchNote([new TimeSpan(9, 53, 0)], open, null));
-		Assert.Null(AIVerifyCommand.LateWatchNote([new TimeSpan(9, 31, 0)], open, bt));   // 11-12: first tick 09:31:15, within the grace
+		var open = new TimeSpan(9, 31, 0);   // first decision instant: the 09:30 bar has closed
+		var bt = MakeBtOpen("LongDiagonal", [], timestamp: new DateTime(2026, 12, 2, 9, 31, 0));   // the backtest's first decision instant
+		Assert.Equal("watch started 09:54, bt opened 09:31 unseen", AIVerifyCommand.LateWatchNote([new TimeSpan(9, 54, 0), new TimeSpan(9, 55, 0)], open, bt));
+		Assert.Equal("watch started 09:54", AIVerifyCommand.LateWatchNote([new TimeSpan(9, 54, 0)], open, null));
+		Assert.Null(AIVerifyCommand.LateWatchNote([new TimeSpan(9, 32, 0)], open, bt));   // 11-12: first tick 09:31:15 decided at 09:32, within the grace
 	}
 
 	[Fact]
@@ -417,10 +418,11 @@ public class AIVerifyCommandTests
 	public void FindEarlyOpen_FlagsOnlyWhenLiveEvaluatedTheBacktestsEarlierMinute()
 	{
 		var live = MakeProposal("LongDiagonal", [new VerifyLeg("buy", "SPY261211C00731000", 13.70m)], timestamp: new DateTime(2026, 10, 9, 10, 0, 12));
-		var btEarly = MakeBtOpen("LongDiagonal", [new BacktestLegFill("SPY261211C00731000", Side.Buy, 1, 13.70m)], timestamp: new DateTime(2026, 10, 9, 9, 44, 0));
+		var btEarly = MakeBtOpen("LongDiagonal", [new BacktestLegFill("SPY261211C00731000", Side.Buy, 1, 13.70m)], timestamp: new DateTime(2026, 10, 9, 9, 45, 0));
 
-		var watchedThrough = new SortedSet<TimeSpan> { new(9, 30, 0), new(9, 44, 0), new(9, 50, 0), new(10, 0, 0) };
-		var startedLate = new SortedSet<TimeSpan> { new(10, 0, 0) }; // watch first ticked at its open minute: never saw 09:44
+		// Decision instants: live 10:00:12 (a pre-cutover build) decided at 10:01; the backtest decided at 09:45.
+		var watchedThrough = new SortedSet<TimeSpan> { new(9, 31, 0), new(9, 45, 0), new(9, 51, 0), new(10, 1, 0) };
+		var startedLate = new SortedSet<TimeSpan> { new(10, 1, 0) }; // watch first ticked at its open minute: never saw 09:45
 
 		Assert.Same(btEarly, AIVerifyCommand.FindEarlyOpen(live, btEarly, watchedThrough));
 		Assert.Null(AIVerifyCommand.FindEarlyOpen(live, btEarly, startedLate));
@@ -463,4 +465,30 @@ public class AIVerifyCommandTests
 		Assert.False(new AIVerifySettings { Ticker = "SPY", Strategy = "DC2", Cadence = 0 }.Validate().Successful);
 		Assert.False(new AIVerifySettings { Ticker = "SPY", Strategy = "DC2", Output = "json" }.Validate().Successful);
 	}
+
+	/// <summary>SPY.DC2 2026-12-08 09:31: live's pick, with the Schwab books it was scored on.</summary>
+	private static LiveWatchProposal BookDayLive() => MakeProposal("LongDiagonal", [new("sell", "SPY261215P00715000", 5.675m), new("buy", "SPY261231P00729000", 16.095m)]) with
+	{
+		LegQuotes = new Dictionary<string, LiveLegQuote> { ["SPY261215P00715000"] = new(5.63m, 5.72m), ["SPY261231P00729000"] = new(15.07m, 17.12m) },
+	};
+
+	[Fact]
+	public void BookGap_VendorsPricingThePickApartBeyondBothNoiseFloors_IsNamed()
+	{
+		// The store's book at the same instant: the 729P at 16.80/18.55 nets the pick $1.60 dearer, past live's $1.03 and the store's $0.88 noise.
+		var store = new Dictionary<string, (decimal, decimal)> { ["SPY261215P00715000"] = (5.62m, 5.69m), ["SPY261231P00729000"] = (16.80m, 18.55m) };
+		Assert.Equal("books net 10.42 / 12.02", AIVerifyCommand.BookGapNote(BookDayLive(), occ => store[occ]));
+	}
+
+	[Fact]
+	public void BookGap_WithinTheNoise_IsNotABookDay()
+	{
+		// One minute later the books agree to within their spreads: a pick difference there is the engine's, not the vendors'.
+		var store = new Dictionary<string, (decimal, decimal)> { ["SPY261215P00715000"] = (5.62m, 5.70m), ["SPY261231P00729000"] = (15.20m, 17.40m) };
+		Assert.Null(AIVerifyCommand.BookGapNote(BookDayLive(), occ => store[occ]));
+	}
+
+	[Fact]
+	public void BookGap_ALegWithoutAStoreBook_CannotBeJudged() =>
+		Assert.Null(AIVerifyCommand.BookGapNote(BookDayLive(), occ => occ == "SPY261215P00715000" ? (5.62m, 5.69m) : null));
 }

@@ -86,8 +86,8 @@ internal sealed class BacktestRunner
 	// proposal opens are booked at their recorded submit prices, then managed by the normal rule engine.
 	private readonly IReadOnlyDictionary<DateTime, List<ProposalReplayOpen>>? _replayOpensByDate;
 	private int _noArbClampedFills;   // multi-leg fills whose summed leg prices fell outside the structure's expiry-payoff range (see NoArb)
-	private int _droppedRuleActions;   // rule-proposed Close/Roll/LegIn that never filled: unfillable at the 09:30 pass AND never filled by the minute walk (see ReportUnfilledRuleActions), or an unpriceable partial-expiry survivor
-	private readonly Dictionary<string, string> _unfilledRuleActions = new(StringComparer.OrdinalIgnoreCase);   // position key → why its 09:30 action couldn't fill; cleared when any later action fills it that session
+	private int _droppedRuleActions;   // rule-proposed Close/Roll/LegIn that never filled: unfillable at the session's first instant AND never filled by the walk after it (see ReportUnfilledRuleActions), or an unpriceable partial-expiry survivor
+	private readonly Dictionary<string, string> _unfilledRuleActions = new(StringComparer.OrdinalIgnoreCase);   // position key → why its first-instant rule action couldn't fill; cleared when any later action fills it that session
 	private int _blindPositionDays;    // position-days where NO leg had a quote, so rules could not evaluate the position at all
 	// Last real close mark per held leg (symbol, held side), written by each session's equity mark. A leg with no
 	// NBBO at a later mark (e.g. a window ending on today's session before the evening pull) falls back to it: the
@@ -95,21 +95,20 @@ internal sealed class BacktestRunner
 	private readonly Dictionary<(string Symbol, Side Side), decimal> _lastRealLegMark = new();
 	private readonly HashSet<long> _openFallbackLineages = new();   // window-end lineages with >=1 leg with no window-end NBBO (marked at its last real close, else entry price) — unrealized not fully real-priced
 
-	// Conceptual fill times within a trading day, stamped with start-of-minute labels — the
-	// start-of-bar convention: a bar at 09:30:00 covers the 09:30→09:31 ET minute and contains the
-	// auction-cleared open price. A fill labeled minute M prices off the quote store's row M, the book
-	// struck at M+1:00 (QuoteStoreCache.BookInstant); spot, TTE and tape/VIX for that minute are read at
-	// the same instant (bar M's close). Webull natively stamps end-of-bar (09:31:00) but we normalize that
-	// to start-of-bar at parse time in `WebullChartsClient` so the entire codebase agrees with
-	// Polygon, ToS, and TradingView. Expirations settle at bar.Close intrinsic, stamped at 16:00 ET.
+	// Every decision, fill and mark happens at a decision INSTANT B: a minute boundary, the close of the minute bar that just ended there
+	// (bars are labeled by their START, so the 09:30 bar ends at 09:31:00). At B the backtest reads what live reads at B: spot = that bar's
+	// close, the option books struck at B (QuoteStoreCache.NbboAt), bars and VIX that closed by B. The session's first decision is 09:31
+	// (WatchClock.FirstDecisionEt) and its last the close. Expirations settle at bar.Close intrinsic, stamped at 16:00 ET.
 	private static readonly TimeSpan MarketOpenTime = TimeSpan.FromHours(9) + TimeSpan.FromMinutes(30);
 	private static readonly TimeSpan MarketCloseTime = TimeSpan.FromHours(16);
+	private static readonly TimeSpan BarLength = TimeSpan.FromMinutes(1);
 
-	/// <summary>The minute label open positions are marked at for the equity curve and the window-end unrealized P&L: the session's
-	/// last RTH minute (15:59 ET, 12:59 on a half-day), whose quote-store row is the book struck AT the close (16:00 / 13:00,
-	/// <see cref="QuoteStoreCache.BookInstant"/>). The close instant itself is not a label to read: row 13:00 is the 13:01 book, a
-	/// minute after the close (2026-11-27: the 702C/701C + 717P/731P book marked $16,942 there vs $17,169.50 at the close).</summary>
-	internal static DateTime SessionCloseMarkLabelEt(DateTime step) => step.Date.Add(MarketCalendar.CloseTimeEt(step.Date)) - QuoteStoreCache.BookLag;
+	/// <summary>The decision instant of a minute bar (ET): its close, when the bar is final and the books paired with it are struck.</summary>
+	private static DateTime DecisionEt(MinuteBar bar) => MarketTime.ToEt(bar.Timestamp + BarLength).DateTime;
+
+	/// <summary>The instant open positions are marked at for the equity curve and the window-end unrealized P&L: the session's close (16:00,
+	/// 13:00 on a half-day), whose books are the last of the session.</summary>
+	internal static DateTime SessionCloseEt(DateTime step) => step.Date.Add(MarketCalendar.CloseTimeEt(step.Date));
 
 	public BacktestRunner(AIConfig config, SimulatedBook book, BacktestPositionSource positions, IBacktestQuoteSource quotes, HistoricalBarCache bars, HistoricalPriceCache closeCache, int topNPerStep, bool oracle = false, bool profile = false, int? fixedContracts = null, string pricingMode = SuggestionPricing.Mid, decimal? cross = null, int scanStride = 1, IReadOnlyDictionary<string, IReadOnlyList<DividendEvent>>? dividendsByRoot = null, bool splitStructures = false, IReadOnlyList<ProposalReplayOpen>? replayOpens = null, IReadOnlyList<(DateTime Date, double Rate)>? rateHistory = null, IntradayBarCache? intradayBars = null, int cascadeCadenceMinutes = 10, bool cascadeRecache = false)
 	{
@@ -136,7 +135,7 @@ internal sealed class BacktestRunner
 		_profile = profile;
 		_fixedContracts = fixedContracts;
 		// Disk-only cache for backtest: the fetcher returns empty so any missing minute file fails
-		// closed (we fall back to the single 09:30 fill path). The on-disk read path serves the
+		// closed (we fall back to the single 09:31 fill path). The on-disk read path serves the
 		// backfilled data/intraday/<TICKER>/<date>.csv files that the Polygon-mirror import created.
 		_intradayBars = intradayBars ?? new IntradayBarCache(NoopIntradayFetcher);
 	}
@@ -184,14 +183,15 @@ internal sealed class BacktestRunner
 			_walkConsumed.Clear();
 			var swSection = profile ? System.Diagnostics.Stopwatch.StartNew() : null;
 
-			// Step 1: management rules. Run BEFORE settlement so CloseBeforeShortExpiryRule (and
-			// any rule that checks DTE==0) can fire on the actual expiry day. Otherwise the position
-			// is gone by the time rules see it and ITM shorts go straight to assignment.
+			// Step 1: management rules at the session's first decision instant (step, 09:31), for the positions no intraday walk
+			// evaluates the full rule set on: those on a ticker with no minute tape today, and all-0DTE carry-overs (their walk runs
+			// only the intraday triggers). Every other carry-over is managed from 09:31 by the minute walk. Run BEFORE settlement so
+			// CloseBeforeShortExpiryRule (and any rule that checks DTE==0) can fire on the actual expiry day.
 			var openPositions = await _positions.GetOpenPositionsAsync(step, tickerSet, cancellation);
 			if (openPositions.Count > 0)
 			{
 				// Layer-2: classify the expiry-day session (one probe fetch per ticker with a short dying
-				// today) before any rule evaluation, so the 09:30 pass and the minute walk read one regime.
+				// today) before any rule evaluation, so this pass and the minute walk read one regime.
 				await Rules.ExpiryRegimeHost.PopulateAsync(_expiryRegimes, _config.Rules.CloseBeforeShortExpiry.Regime, openPositions.Values, _quotes, step, cancellation);
 				var (cash, accountValue) = await _positions.GetAccountStateAsync(step, cancellation);
 				var quoteSnapshot = await AIPipelineHelper.FetchQuotesWithHypotheticals(openPositions, tickerSet, step, _quotes, _config, cancellation);
@@ -207,11 +207,13 @@ internal sealed class BacktestRunner
 						Console.WriteLine($"⚠ {step:yyyy-MM-dd}: no option quotes for {pos.Ticker} {pos.Key} — management rules are blind for this position today (quote-store gap; today's session lands with the evening pull, historical gaps need a backfill).");
 					}
 				}
-				var technicalSignals = await AIPipelineHelper.ComputeTechnicalSignalsAsync(tickerSet, _closeCache, _config.Indicators.TechnicalFilter, step, cancellation);
-				var ctx = new EvaluationContext(step, openPositions, quoteSnapshot.Underlyings, quoteSnapshot.Options, cash, accountValue, technicalSignals);
-				var results = evaluator.Evaluate(ctx);
-
-				ApplyManagementResults(step, results, openPositions, quoteSnapshot.Options, quoteSnapshot.Underlyings, recordDrop: true);
+				var unwalked = await UnwalkedPositionsAsync(openPositions, step, cancellation);
+				if (unwalked.Count > 0)
+				{
+					var technicalSignals = await AIPipelineHelper.ComputeTechnicalSignalsAsync(tickerSet, _closeCache, _config.Indicators.TechnicalFilter, step, cancellation);
+					var ctx = new EvaluationContext(step, unwalked, quoteSnapshot.Underlyings, quoteSnapshot.Options, cash, accountValue, technicalSignals);
+					ApplyManagementResults(step, evaluator.Evaluate(ctx), unwalked, quoteSnapshot.Options, quoteSnapshot.Underlyings, recordDrop: true);
+				}
 			}
 
 			if (profile) { msStep1 += swSection!.ElapsedMilliseconds; swSection.Restart(); }
@@ -262,7 +264,7 @@ internal sealed class BacktestRunner
 			{
 				var openedAtMinute = await TryOpenAcrossDayAsync(step, tickerSet, evaluator, openEvaluator, cancellation);
 				// Fallback: if there is no intraday data for this day (dates before the massive.com/Polygon
-				// tape, which covers SPY from 2021-07-19, or any future hole), use the legacy 09:30 single-call path.
+				// tape, which covers SPY from 2021-07-19, or any future hole), use the legacy single-call path at the session's first decision instant (09:31).
 				if (!openedAtMinute.HasIntraday)
 				{
 					var openProposals = openedAtMinute.LegacyProposals;
@@ -292,10 +294,10 @@ internal sealed class BacktestRunner
 			if (profile) { msTriggers += swSection!.ElapsedMilliseconds; swSection.Restart(); }
 
 			// Track equity curve at end-of-step: cash + MTM of open positions, marked at the session's close (the
-			// last RTH book, 13:00 on a half-day). `step` is the 09:30 open: marking there valued every position at
-			// the morning's book after the whole session had been walked, so a position opened at 09:30 marked at
+			// last RTH book, 13:00 on a half-day). `step` is the 09:31 first decision: marking there valued every position at
+			// the morning's book after the whole session had been walked, so a position opened at 09:31 marked at
 			// its own fill and the day's move never reached equity, the drawdown, or the window-end unrealized.
-			var mtm = await ComputeOpenMarkAsync(SessionCloseMarkLabelEt(step), cancellation);
+			var mtm = await ComputeOpenMarkAsync(SessionCloseEt(step), cancellation);
 			var equity = _book.Cash + mtm;
 			equityCurve.Add((step.Date, equity));
 			if (equity > peakEquity) peakEquity = equity;
@@ -327,7 +329,7 @@ internal sealed class BacktestRunner
 		}
 
 		// Final per-lineage MTM for still-open positions so the renderer can compute unrealized P&L.
-		var endMtmByLineage = await ComputeOpenMarkPerLineageAsync(steps.Count > 0 ? SessionCloseMarkLabelEt(steps[^1]) : until, cancellation);
+		var endMtmByLineage = await ComputeOpenMarkPerLineageAsync(steps.Count > 0 ? SessionCloseEt(steps[^1]) : until, cancellation);
 
 		return new BacktestResult(
 			StartingCash: startingCash,
@@ -358,7 +360,7 @@ internal sealed class BacktestRunner
 	}
 
 	/// <summary>Executes management-rule proposals (Close/Roll/LegIn) against the book at <paramref name="ts"/>,
-	/// pricing fills from <paramref name="quotes"/> under the active pricing mode. Shared by the daily 09:30 rule
+	/// pricing fills from <paramref name="quotes"/> under the active pricing mode. Shared by the 09:31 rule
 	/// pass and the intraday management minute-walk so both paths fill identically. Returns the keys of positions
 	/// an action was actually executed for. <paramref name="recordDrop"/> is true for the daily pass: an unfillable
 	/// action there is recorded, not printed, because the minute walk retries it every minute after — only one that
@@ -375,18 +377,18 @@ internal sealed class BacktestRunner
 			{
 				var legFills = BuildLegFillsFromQuotes(p.Legs, pos.Quantity, quotes, underlyings.GetValueOrDefault(pos.Ticker), p.Marketable);
 				if (legFills != null) { _book.Close(ts, p.PositionKey, legFills, p.Rule, underlyings.GetValueOrDefault(pos.Ticker)); acted.Add(p.PositionKey); }
-				else if (recordDrop) RecordUnfilledRuleAction(p, pos, quotes, underlyings.GetValueOrDefault(pos.Ticker));
+				else if (recordDrop) RecordUnfilledRuleAction(ts, p, pos, quotes, underlyings.GetValueOrDefault(pos.Ticker));
 			}
 			else if (p.Kind == ProposalKind.Roll)
 			{
 				var legFills = BuildLegFillsFromQuotes(p.Legs, pos.Quantity, quotes, underlyings.GetValueOrDefault(pos.Ticker));
 				if (legFills != null) { _book.Roll(ts, p.PositionKey, legFills, p.Rule, underlyings.GetValueOrDefault(pos.Ticker)); acted.Add(p.PositionKey); }
-				else if (recordDrop) RecordUnfilledRuleAction(p, pos, quotes, underlyings.GetValueOrDefault(pos.Ticker));
+				else if (recordDrop) RecordUnfilledRuleAction(ts, p, pos, quotes, underlyings.GetValueOrDefault(pos.Ticker));
 			}
 			else if (p.Kind == ProposalKind.LegIn)
 			{
 				var legFills = BuildLegFillsFromQuotes(p.Legs, pos.Quantity, quotes, underlyings.GetValueOrDefault(pos.Ticker));
-				if (legFills == null && recordDrop) RecordUnfilledRuleAction(p, pos, quotes, underlyings.GetValueOrDefault(pos.Ticker));
+				if (legFills == null && recordDrop) RecordUnfilledRuleAction(ts, p, pos, quotes, underlyings.GetValueOrDefault(pos.Ticker));
 				// Rule emits the new structure name via convention: LongCall→LongCallVertical, LongPut→LongPutVertical.
 				// Derive from the existing strategy + the fact that the new leg is opposite-side.
 				if (legFills != null)
@@ -406,10 +408,10 @@ internal sealed class BacktestRunner
 		return acted;
 	}
 
-	/// <summary>Records why the 09:30 pass couldn't fill a rule's action. Not printed here: the minute walk retries
-	/// from 09:31, and an opening-minute market that is merely too wide usually fills minutes later — printing
-	/// "position left open" at 09:30 read as the position riding to expiry when it closed at 09:49.</summary>
-	private void RecordUnfilledRuleAction(ManagementProposal p, OpenPosition pos, IReadOnlyDictionary<string, OptionContractQuote> quotes, decimal spot)
+	/// <summary>Records why a rule's action at the session's first decision instant <paramref name="ts"/> could not fill. Not printed here: the
+	/// walk retries it at every later instant, and a market that is merely too wide usually fills minutes later — printing "position left open"
+	/// at 09:31 read as the position riding to expiry when it closed at 09:49.</summary>
+	private void RecordUnfilledRuleAction(DateTime ts, ManagementProposal p, OpenPosition pos, IReadOnlyDictionary<string, OptionContractQuote> quotes, decimal spot)
 	{
 		// Distinguish the two reasons BuildLegFillsFromQuotes returns null: a genuine store gap (no quote
 		// at all) vs a leg whose market is too wide to trust — the two need different messages, and
@@ -420,15 +422,15 @@ internal sealed class BacktestRunner
 		{
 			var q = quotes[wideLeg.Symbol];
 			var fraction = OptionMath.QuoteSpreadFraction(q.Bid!.Value, q.Ask!.Value, ParsingHelpers.ParseOptionSymbol(wideLeg.Symbol), spot);
-			_unfilledRuleActions[p.PositionKey] = $"{p.Rule} proposed {p.Kind} for {pos.Ticker} {p.PositionKey} at 09:30 but {wideLeg.Symbol}'s market ({q.Bid}/{q.Ask}, {fraction:P0} of extrinsic) was too wide to trust as a fill, and no later minute filled it";
+			_unfilledRuleActions[p.PositionKey] = $"{p.Rule} proposed {p.Kind} for {pos.Ticker} {p.PositionKey} at {ts:HH:mm} but {wideLeg.Symbol}'s market ({q.Bid}/{q.Ask}, {fraction:P0} of extrinsic) was too wide to trust as a fill, and no later minute filled it";
 		}
 		else
 		{
-			_unfilledRuleActions[p.PositionKey] = $"{p.Rule} proposed {p.Kind} for {pos.Ticker} {p.PositionKey} at 09:30 but NO option quotes exist for its legs, and no later minute filled it (store gap: today's quotes land with the evening pull; historical gaps need a backfill)";
+			_unfilledRuleActions[p.PositionKey] = $"{p.Rule} proposed {p.Kind} for {pos.Ticker} {p.PositionKey} at {ts:HH:mm} but NO option quotes exist for its legs, and no later minute filled it (store gap: today's quotes land with the evening pull; historical gaps need a backfill)";
 		}
 	}
 
-	/// <summary>Warns for each 09:30 action the minute walk never filled either, while the position is still open —
+	/// <summary>Warns for each first-instant rule action no later instant filled either, while the position is still open —
 	/// the real drop: it heads into settlement (an expiring short settles at intrinsic) or the next day unmanaged.
 	/// Runs after the carry-over walk and before <see cref="SettleExpirationsAsync"/>.</summary>
 	private void ReportUnfilledRuleActions(DateTime step)
@@ -708,17 +710,17 @@ internal sealed class BacktestRunner
 	/// <summary>Intraday management for multi-DTE positions — the backtest analog of the live watch tick.
 	/// Live (`wa ai watch` → <see cref="LiveTick"/>) re-runs the full <see cref="RuleEvaluator"/> every ~60s,
 	/// so an expiry-day short that goes ITM at 11:00 is force-closed for assignment risk and a position that
-	/// crosses the TakeProfit target at 14:00 exits at 14:00; a once-daily 09:30 pass sees neither. Walks each
-	/// RTH minute after the daily pass, re-prices positions through the same captured-NBBO path the daily pass
+	/// crosses the TakeProfit target at 14:00 exits at 14:00; a once-daily pass sees neither. Walks every decision
+	/// instant of the session from 09:31, re-prices positions through the same captured-NBBO path
 	/// and entry use (<see cref="AIPipelineHelper.FetchQuotesWithHypotheticals"/> with a minute asOf), evaluates
 	/// the same rule set, and executes proposals via <see cref="ApplyManagementResults"/>. Multi-DTE positions
 	/// were historically excluded from ALL intraday triggering because the old walk priced legs parametrically
 	/// and manufactured phantom same-day profits on calendars/diagonals; the quotes-only pivot removed that
-	/// divergence — marks here are real minute NBBO, the same basis as entry. Days with no minute tape keep the
-	/// daily-pass-only behavior. A position that fires any rule is consumed for the day (same semantics as the
+	/// divergence — marks here are real minute NBBO, the same basis as entry. Days with no minute tape get the single
+	/// 09:31 rule pass instead (<see cref="UnwalkedPositionsAsync"/>). A position that fires any rule is consumed for the day (same semantics as the
 	/// 0DTE walk; live would keep managing a rolled position intraday — the next daily pass picks it up).
 	/// <paramref name="openedToday"/> selects the population so the two walks never overlap: false = carry-over positions, walked from
-	/// the minute after the daily rule pass; true = positions opened this step, walked from the minute after each fill (live's next tick).
+	/// 09:31; true = positions opened this step, walked from the instant after each fill (live's next tick).
 	/// Both run before <see cref="SettleExpirationsAsync"/>, so an expiry-day short is closeable before settlement sweeps it.</summary>
 	/// <summary>Today's intraday management through the minutes before <paramref name="untilEt"/>, resuming where the last call stopped:
 	/// the minute walk of carry-over multi-DTE positions, the 0DTE trigger walk (intraday SL/TP/trailing/leg-in — the daily-step engine
@@ -742,7 +744,7 @@ internal sealed class BacktestRunner
 		while (_cascadeToday != null && _cascadeNext < _cascadeToday.Count)
 		{
 			var moment = _cascadeToday[_cascadeNext];
-			var minuteEt = CascadeBookMinute(step, moment);
+			var minuteEt = CascadeInstant(step, moment);
 			if (minuteEt >= untilEt) break;
 			_cascadeNext++;
 			await ManageTodayThroughAsync(step, evaluator, tickerSet, minuteEt, cancellation);
@@ -751,9 +753,8 @@ internal sealed class BacktestRunner
 		await ManageTodayThroughAsync(step, evaluator, tickerSet, untilEt, cancellation);
 	}
 
-	/// <summary>The book minute of a cascade reading of instant T: the quote store's row T−1:00 (<see cref="QuoteStoreCache"/>'s book
-	/// instant), which the trade is priced from and stamped at.</summary>
-	private static DateTime CascadeBookMinute(DateTime step, Analyze.CascadeMoment moment) => step.Date + moment.TimeEt - TimeSpan.FromMinutes(1);
+	/// <summary>The decision instant of a cascade reading: the instant it was read at, which its trade is priced from and stamped at.</summary>
+	private static DateTime CascadeInstant(DateTime step, Analyze.CascadeMoment moment) => step.Date + moment.TimeEt;
 
 	/// <param name="fromEt">First minute walked (earlier minutes were walked by a previous call).</param>
 	/// <param name="untilEt">Walk stops before this minute.</param>
@@ -773,10 +774,9 @@ internal sealed class BacktestRunner
 			var ticker = group.Key;
 			var pending = group.Select(p => p.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
 			var lineageByKey = group.ToDictionary(p => p.Key, p => _book.LineageFor(p.Key), StringComparer.OrdinalIgnoreCase);
-			// 09:30 itself belongs to the daily rule pass; the walk owns everything after it.
-			var walkStartEt = step.Date.Add(MarketOpenTime).AddMinutes(1);
+			// The walk owns every decision instant of the session, from the first (09:31, the 09:30 bar's close) to the close.
 			var walkEndEt = step.Date.Add(MarketCloseTime);
-			var startUtc = MarketTime.EtToInstant(walkStartEt);
+			var startUtc = MarketTime.EtToInstant(step.Date.Add(MarketOpenTime));
 			var endUtc = MarketTime.EtToInstant(walkEndEt);
 			var minuteBars = await _intradayBars.GetBarsAsync(ticker, startUtc, endUtc, BarInterval.M1, includeExtended: false, cancellation);
 			var oneTicker = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ticker };
@@ -797,11 +797,11 @@ internal sealed class BacktestRunner
 			{
 				var minuteBar = minuteBars[mwi];
 				cancellation.ThrowIfCancellationRequested();
-				if (MinuteEt(minuteBar) >= untilEt) break;
-				if (MinuteEt(minuteBar) < fromEt) continue;
+				if (DecisionEt(minuteBar) >= untilEt) break;
+				if (DecisionEt(minuteBar) < fromEt) continue;
 				if (pending.RemoveWhere(k => !_book.OpenPositions.ContainsKey(k)) > 0) lookaheadValidFrom = int.MaxValue;
 				if (pending.Count == 0) break;
-				var minuteEt = MinuteEt(minuteBar);
+				var minuteEt = DecisionEt(minuteBar);
 				var stillOpen = MinutePopulation(pending, minuteEt, openedToday);
 				if (stillOpen.Count == 0) continue;
 
@@ -810,7 +810,7 @@ internal sealed class BacktestRunner
 					var held = pending.ToList();
 					// Bounded by untilEt too: the walk advances in short stretches up to each opener decision, and pricing minutes past
 					// the stretch would be discarded (and waited on) at its end.
-					for (var j = mwi; j < Math.Min(minuteBars.Count, mwi + batch) && MinuteEt(minuteBars[j]) < untilEt; j++)
+					for (var j = mwi; j < Math.Min(minuteBars.Count, mwi + batch) && DecisionEt(minuteBars[j]) < untilEt; j++)
 					{
 						var bar = minuteBars[j];
 						lookahead[j] = Task.Run(() => MinuteSnapshotAsync(held, bar, ticker, oneTicker, endUtc, openedToday, cancellation), cancellation);
@@ -820,13 +820,12 @@ internal sealed class BacktestRunner
 				}
 				var snap = (await lookahead[mwi])!;
 
-				// Spot at the book instant (bar close = M+1:00, the moment row M's book was struck). The helper's parity
-				// spot guard may have corrected the bar spot against the option book (composed-open lag) — adopt its value
-				// so rule moneyness matches the quotes being priced.
+				// Spot at the decision instant (the bar's close). The helper's parity spot guard may have corrected the bar spot against the
+				// option book (composed-open lag) — adopt its value so rule moneyness matches the quotes being priced.
 				var spot = minuteBar.Close;
 				if (snap.Underlyings.TryGetValue(ticker, out var snapSpot) && snapSpot > 0m) spot = snapSpot;
 				var underlyings = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase) { [ticker] = spot };
-				var vixNow = CausalVix(vixBars, ref vixCursor, minuteBar.Timestamp + QuoteStoreCache.BookLag, vixPriorClose);
+				var vixNow = CausalVix(vixBars, ref vixCursor, minuteEt, vixPriorClose);
 				var ctx = new EvaluationContext(minuteEt, stillOpen, underlyings, snap.Options, cash, accountValue, technicalSignals, vixNow, VixPriorClose: vixPriorClose);
 				var results = evaluator.Evaluate(ctx);
 
@@ -853,7 +852,7 @@ internal sealed class BacktestRunner
 					await Task.WhenAll(lookahead.Where(t => t != null)).ContinueWith(_ => { }, TaskScheduler.Default);
 					lookaheadValidFrom = int.MaxValue;
 				}
-				pending.ExceptWith(ConsumeForDay(ApplyManagementResults(minuteEt, now, stillOpen, snap.Options, underlyings, recordDrop: false), lineageByKey));
+				pending.ExceptWith(ConsumeForDay(ApplyManagementResults(minuteEt, now, stillOpen, snap.Options, underlyings, recordDrop: minuteEt == step), lineageByKey));
 				foreach (var c in atNext)
 					if (pending.Contains(c.Result.Proposal.PositionKey)) // not already acted on at M (ApplyManagementResults reads the M snapshot)
 						pending.ExceptWith(ConsumeForDay(ApplyManagementResults(c.MinuteEt, new[] { c.Result }, stillOpen, c.Quotes, c.Underlyings, recordDrop: false), lineageByKey));
@@ -861,6 +860,18 @@ internal sealed class BacktestRunner
 			// Look-ahead snapshots past where the walk stopped read the book; settle them before the caller (an opener, the next group) changes it.
 			await Task.WhenAll(lookahead.Where(t => t != null)).ContinueWith(_ => { }, TaskScheduler.Default);
 		}
+	}
+
+	/// <summary>The open positions the multi-DTE minute walk will not run the rule set on today: all-0DTE ones (the 0DTE trigger walk
+	/// runs only its intraday triggers) and those on a ticker with no regular-session minute tape for <paramref name="step"/>.</summary>
+	private async Task<Dictionary<string, OpenPosition>> UnwalkedPositionsAsync(IReadOnlyDictionary<string, OpenPosition> open, DateTime step, CancellationToken cancellation)
+	{
+		var startUtc = MarketTime.EtToInstant(step.Date.Add(MarketOpenTime));
+		var endUtc = MarketTime.EtToInstant(step.Date.Add(MarketCloseTime));
+		var taped = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		foreach (var ticker in open.Values.Select(p => p.Ticker).Distinct(StringComparer.OrdinalIgnoreCase))
+			if ((await _intradayBars.GetBarsAsync(ticker, startUtc, endUtc, BarInterval.M1, includeExtended: false, cancellation)).Count > 0) taped.Add(ticker);
+		return open.Where(kv => IsAllZeroDte(kv.Value, step) || !taped.Contains(kv.Value.Ticker)).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
 	}
 
 	/// <summary>Marks the lineages of the positions a walk acted on as consumed for the day (<see cref="_walkConsumed"/>); returns the keys.</summary>
@@ -888,27 +899,23 @@ internal sealed class BacktestRunner
 		return (bars, priorClose);
 	}
 
-	/// <summary>Causal VIX at <paramref name="minuteUtc"/>: advance <paramref name="cursor"/> to the last tape bar at-or-before
-	/// the decision minute. A bar stamped exactly at this minute contributes its OPEN (the M:00 print); an earlier bar its
-	/// CLOSE (completed before this minute). No bar yet → <paramref name="fallback"/> (the prior settled close).</summary>
-	private static decimal? CausalVix(IReadOnlyList<MinuteBar> bars, ref int cursor, DateTimeOffset minuteUtc, decimal? fallback)
+	/// <summary>Causal VIX at decision instant <paramref name="decisionEt"/>: the close of the last tape bar that closed by then, advancing
+	/// <paramref name="cursor"/> past it. A bar still forming at the instant is not read (its open prints after the instant). No closed bar
+	/// yet → <paramref name="fallback"/> (the prior settled close).</summary>
+	internal static decimal? CausalVix(IReadOnlyList<MinuteBar> bars, ref int cursor, DateTime decisionEt, decimal? fallback)
 	{
-		while (cursor < bars.Count && bars[cursor].Timestamp <= minuteUtc) cursor++;
-		if (cursor == 0) return fallback;
-		var vb = bars[cursor - 1];
-		return vb.Timestamp == minuteUtc ? vb.Open : vb.Close;
+		var instantUtc = MarketTime.EtToInstant(decisionEt);
+		while (cursor < bars.Count && bars[cursor].Timestamp + BarLength <= instantUtc) cursor++;
+		return cursor == 0 ? fallback : bars[cursor - 1].Close;
 	}
 
-	private static DateTime MinuteEt(MinuteBar bar) => MarketTime.ToEt(bar.Timestamp).DateTime;
-
-	/// <summary>The same-day (0DTE) pricing window at a minute bar: from the book instant (bar + <see cref="QuoteStoreCache.BookLag"/>) to the
-	/// session close, floored at one minute so a deep-OTM 0DTE leg doesn't price exactly intrinsic before the actual close (the
-	/// settlement path handles the at-close cash flow). An interval, so each root measures it on its own clock.</summary>
-	private static (DateTime From, DateTime To) ZeroDteWindow(DateTimeOffset barUtc, DateTimeOffset closeUtc)
+	/// <summary>The same-day (0DTE) pricing window at decision instant <paramref name="decisionEt"/>: from the instant to the session close,
+	/// floored at one minute so a deep-OTM 0DTE leg doesn't price exactly intrinsic before the actual close (the settlement path handles the
+	/// at-close cash flow). An interval, so each root measures it on its own clock.</summary>
+	private static (DateTime From, DateTime To) ZeroDteWindow(DateTime decisionEt, DateTimeOffset closeUtc)
 	{
 		var close = MarketTime.ToEt(closeUtc).DateTime;
-		var book = MarketTime.ToEt(barUtc + QuoteStoreCache.BookLag).DateTime;
-		return (book < close.AddMinutes(-1) ? book : close.AddMinutes(-1), close);
+		return (decisionEt < close.AddMinutes(-1) ? decisionEt : close.AddMinutes(-1), close);
 	}
 
 	/// <summary>Population at a walk minute: still open, and (for today's opens) strictly past their fill minute — live's first
@@ -925,17 +932,17 @@ internal sealed class BacktestRunner
 		return stillOpen;
 	}
 
-	/// <summary>The walk's quote snapshot at <paramref name="bar"/>'s minute for the held set, or null when no position is
-	/// in that minute's population. Spot and TTE are at the book instant (bar close, M+1:00); the TTE override only affects
-	/// legs that fall back to parametric pricing (captured NBBO needs neither).</summary>
+	/// <summary>The walk's quote snapshot at <paramref name="bar"/>'s decision instant for the held set, or null when no position is
+	/// in that instant's population. Spot is the bar's close; the TTE override only affects legs that fall back to parametric pricing
+	/// (captured NBBO needs neither).</summary>
 	private async Task<QuoteSnapshot?> MinuteSnapshotAsync(IReadOnlyList<string> held, MinuteBar bar, string ticker, IReadOnlySet<string> oneTicker, DateTimeOffset endUtc, bool openedToday, CancellationToken cancellation)
 	{
-		var minuteEt = MinuteEt(bar);
+		var minuteEt = DecisionEt(bar);
 		var stillOpen = MinutePopulation(held, minuteEt, openedToday);
 		if (stillOpen.Count == 0) return null;
 		var overrides = new QuoteOverrides(
 			Spots: new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase) { [ticker] = bar.Close },
-			ZeroDteWindow: ZeroDteWindow(bar.Timestamp, endUtc));
+			ZeroDteWindow: ZeroDteWindow(minuteEt, endUtc));
 		return await AIPipelineHelper.FetchQuotesWithHypotheticals(stillOpen, oneTicker, minuteEt, _quotes, _config, cancellation, overrides);
 	}
 
@@ -985,11 +992,11 @@ internal sealed class BacktestRunner
 			var symbols = pos.Legs.Where(l => l.CallPut != null).Select(l => l.Symbol).ToHashSet(StringComparer.OrdinalIgnoreCase);
 			if (symbols.Count == 0) { confirmed.Add(r); continue; } // nothing priced to confirm against — don't block on it
 
-			var nextEt = MarketTime.ToEt(nextBar.Timestamp).DateTime;
+			var nextEt = DecisionEt(nextBar);
 			var nextSpot = nextBar.Close;
 			var nextOverrides = new QuoteOverrides(
 				Spots: new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase) { [ticker] = nextSpot },
-				ZeroDteWindow: ZeroDteWindow(nextBar.Timestamp, endUtc));
+				ZeroDteWindow: ZeroDteWindow(nextEt, endUtc));
 			var nextQuotes = (await _quotes.GetQuotesAsync(nextEt, symbols, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ticker }, cancellation, nextOverrides)).Options;
 			if (nextQuotes.Count == 0) { confirmed.Add(r); continue; } // no data to confirm against — don't block on a store gap
 
@@ -1053,7 +1060,7 @@ internal sealed class BacktestRunner
 			if (untilEt < step.Date.Add(MarketCloseTime)) continue;
 
 			// The 2-point fallback below evaluates the WHOLE day's bar Low/High — including minutes BEFORE
-			// the position opened — and stamps the close at `step` (~09:30) with a bisected threshold-spot.
+			// the position opened — and stamps the close at `step` (09:31) with a bisected threshold-spot.
 			// That is non-causal for any position opened intraday: it fabricates an exit (e.g. a TakeProfit
 			// timestamped 09:30 with a 09:30 spot) for a position that opened at, say, 10:00, that the causal
 			// minute-walk above correctly did NOT trigger. This pass only handles same-day-opened 0DTE
@@ -1077,7 +1084,7 @@ internal sealed class BacktestRunner
 	/// pos.MaxLossPerShare, TP via ProfitProjector.MaxForCurrentColumn) and conservative whipsaw
 	/// (SL fires before TP). The substantive difference: instead of bracketing the day with
 	/// [bar.Low, bar.High] and bisecting to find a threshold spot, we step through real minute
-	/// closes from the position's open time (or 09:30 ET for carry-over positions) to 16:00 ET,
+	/// closes from the position's open time (or 09:31 ET for carry-over positions) to 16:00 ET,
 	/// price the chain at each minute's spot with a remaining-session TTE, and fire on the first
 	/// real crossing. Closes at that minute's mark — no bisection needed.</summary>
 	/// <summary>Combined SL mark-level threshold (mark at or below this fires): the tighter — i.e.
@@ -1135,22 +1142,18 @@ internal sealed class BacktestRunner
 			.ToHashSet(StringComparer.OrdinalIgnoreCase);
 		if (symbols.Count == 0) return false;
 
-		// Determine when to start walking. For positions opened earlier today, start one minute
-		// after the open fill so we don't trigger on the same minute we opened (mark == debit,
-		// neither threshold crossed yet anyway). For carry-over positions, start at 09:30 ET.
+		// The first decision instant to walk from. A position opened earlier today starts at the instant after its fill (live's next
+		// tick); a carry-over position at the session's first decision (09:31).
 		var openFill = _book.Fills
 			.Where(f => string.Equals(f.PositionKey, pos.Key, StringComparison.OrdinalIgnoreCase) && f.Kind == BacktestFillKind.Open)
 			.OrderByDescending(f => f.Date)
 			.FirstOrDefault();
-		DateTime walkStartEt;
-		if (openFill != null && openFill.Date.Date == step.Date)
-			walkStartEt = openFill.Date.AddMinutes(1);
-		else
-			walkStartEt = step.Date.Add(MarketOpenTime);
+		var walkStartEt = openFill != null && openFill.Date.Date == step.Date ? openFill.Date + BarLength : step.Date + WatchClock.FirstDecisionEt;
 		var walkEndEt = step.Date.Add(MarketCloseTime);
-		if (walkStartEt >= walkEndEt) return false;
+		if (walkStartEt > walkEndEt) return false;
 
-		var startUtc = MarketTime.EtToInstant(walkStartEt);
+		// Bars are fetched by their start: the bar deciding at walkStartEt starts one bar earlier.
+		var startUtc = MarketTime.EtToInstant(walkStartEt - BarLength);
 		var endUtc = MarketTime.EtToInstant(walkEndEt);
 		var minuteBars = await _intradayBars.GetBarsAsync(pos.Ticker, startUtc, endUtc, BarInterval.M1, includeExtended: false, cancellation);
 		if (minuteBars.Count == 0) return false;
@@ -1192,10 +1195,9 @@ internal sealed class BacktestRunner
 
 		// Regime indicators for LegInShort / CompleteCondor: VIX and intraday range (tracked across the
 		// minute loop). Both null when not needed — keep the lookup cost off the hot path when neither
-		// rule's enabled flag is set. VIX is read causally per minute from the day's real intraday tape
-		// (data/intraday/VIX/, captured from Webull like the SPX tape): at decision minute M the value is
-		// bar M's open (start-of-bar convention — the M:00 print) or, when M's bar is absent, the latest
-		// completed bar's close. This mirrors live, where the gates see the real-time VIX quote. Where the
+		// rule's enabled flag is set. VIX is read causally per decision instant from the day's real intraday tape
+		// (data/intraday/VIX/, captured from Webull like the SPX tape): the close of the last bar that closed by
+		// the instant (CausalVix). Where the
 		// tape is missing the fallback is the most recent settled close STRICTLY BEFORE step (walked back
 		// 5 days over weekends/holidays, mirroring BacktestIVProvider.GetVixSeriesCloseAsync) — never the
 		// day's own 16:00 close, which is not knowable during the walk (using it let the 10:00 MaxVix gate
@@ -1220,25 +1222,24 @@ internal sealed class BacktestRunner
 		var dayOpenSpot = minuteBars.Count > 0 ? minuteBars[0].Open : 0m;
 		decimal dayHigh = dayOpenSpot, dayLow = dayOpenSpot;
 
-		// Walk minute bars. At each minute, re-price the position at the book instant — the bar's close
-		// (M+1:00, when the store's row-M book was struck) with the remaining-session TTE from that same
+		// Walk the decision instants. At each, re-price the position with the bar's close as spot and the remaining-session TTE from the
 		// instant. Trigger on first SL/TP crossing.
 		for (var mwi = 0; mwi < minuteBars.Count; mwi++)
 		{
 			var minuteBar = minuteBars[mwi];
 			cancellation.ThrowIfCancellationRequested();
-			var minuteUtc = minuteBar.Timestamp;
+			var minuteEt = DecisionEt(minuteBar);
 			var spot = minuteBar.Close;
-			var minutesToClose = Math.Max(1.0, (endUtc - (minuteUtc + QuoteStoreCache.BookLag)).TotalMinutes);
+			var minutesToClose = Math.Max(1.0, (endUtc - MarketTime.EtToInstant(minuteEt)).TotalMinutes);
 
-			if (MinuteEt(minuteBar) >= untilEt) break;
+			if (minuteEt >= untilEt) break;
 
-			// Update intraday range with this minute's H/L (complete at the book instant).
+			// Update intraday range with this bar's H/L (complete at its decision instant).
 			if (minuteBar.High > dayHigh) dayHigh = minuteBar.High;
 			if (minuteBar.Low < dayLow) dayLow = minuteBar.Low;
-			if (MinuteEt(minuteBar) < fromEt) continue;
+			if (minuteEt < fromEt) continue;
 
-			var vixNow = CausalVix(vixBars, ref vixCursor, minuteUtc + QuoteStoreCache.BookLag, fallbackVix);
+			var vixNow = CausalVix(vixBars, ref vixCursor, minuteEt, fallbackVix);
 
 			// For LegInShort: pre-generate candidate strikes around spot at the long's expiry so the
 			// rule has multiple strikes to pick from. Only done when the rule is applicable to this
@@ -1271,14 +1272,13 @@ internal sealed class BacktestRunner
 				quoteSymbols = candidateSymbols;
 			}
 			// Price the position at this minute through the SAME captured-bar-preferred path the entry used
-			// (GetQuotesAsync with a minute-ET asOf + spot/TTE overrides), NOT the parametric-only intraday
+			// (GetQuotesAsync with the decision instant + spot/TTE overrides), NOT the parametric-only intraday
 			// path — otherwise the SL/TP mark and the close fill diverge from the entry's captured-bar pricing,
 			// producing phantom early exits (e.g. a $1-wide credit spread opened at a captured $0.12 credit but
 			// marked at a Black-Scholes $0.01 → fake ~90% TakeProfit). BS stays the fallback for legs with no bar.
-			var minuteEt = MarketTime.ToEt(minuteUtc).DateTime;
 			var minuteOverrides = new QuoteOverrides(
 				Spots: new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase) { [pos.Ticker] = spot },
-				ZeroDteWindow: ZeroDteWindow(minuteUtc, endUtc));
+				ZeroDteWindow: ZeroDteWindow(minuteEt, endUtc));
 			var quotes = (await _quotes.GetQuotesAsync(minuteEt, quoteSymbols.ToHashSet(StringComparer.OrdinalIgnoreCase), new HashSet<string>(StringComparer.OrdinalIgnoreCase) { pos.Ticker }, cancellation, minuteOverrides)).Options;
 			// Parity spot guard: LegInShort's minSpotPctITM, CompleteCondor's cushion, and the assignment-risk
 			// force-close all gate on spot-vs-strike moneyness, so they must see the spot the option book is
@@ -1293,7 +1293,7 @@ internal sealed class BacktestRunner
 			// makes this a benign approximation for 0DTE).
 			if (legInRule != null)
 			{
-				var legInMinuteEt = MarketTime.ToEt(minuteUtc).DateTime;
+				var legInMinuteEt = minuteEt;
 				var stillOpen = new Dictionary<string, OpenPosition>(StringComparer.OrdinalIgnoreCase) { { pos.Key, pos } };
 				var underlyings = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase) { [pos.Ticker] = spot };
 				var emptySignals = new Dictionary<string, TechnicalBias>(StringComparer.OrdinalIgnoreCase);
@@ -1405,11 +1405,11 @@ internal sealed class BacktestRunner
 			if (mwi + 1 < minuteBars.Count)
 			{
 				var nextBar = minuteBars[mwi + 1];
-				var nextMinuteEt = MarketTime.ToEt(nextBar.Timestamp).DateTime;
+				var nextMinuteEt = DecisionEt(nextBar);
 				var nextSpot = nextBar.Close;
 				var nextOverrides = new QuoteOverrides(
 					Spots: new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase) { [pos.Ticker] = nextSpot },
-					ZeroDteWindow: ZeroDteWindow(nextBar.Timestamp, endUtc));
+					ZeroDteWindow: ZeroDteWindow(nextMinuteEt, endUtc));
 				var nextQuotes = (await _quotes.GetQuotesAsync(nextMinuteEt, symbols, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { pos.Ticker }, cancellation, nextOverrides)).Options;
 				var nextMark = ComputeMarkFromQuotes(pos.Legs, nextQuotes);
 				var nextSlFires = nextMark.HasValue && slTarget.HasValue && nextMark.Value <= slTarget.Value;
@@ -1579,7 +1579,7 @@ internal sealed class BacktestRunner
 
 	/// <summary>Result of <see cref="TryOpenAcrossDayAsync"/>. <c>HasIntraday</c> indicates whether
 	/// per-minute scan ran (we found minute data for every configured ticker); when false the caller
-	/// must execute the legacy 09:30 single-call path using <c>LegacyProposals</c>.</summary>
+	/// must execute the legacy single-call path at 09:31 using <c>LegacyProposals</c>.</summary>
 	private readonly record struct DailyOpenScanResult(bool HasIntraday, IReadOnlyList<OpenProposal> LegacyProposals);
 
 	// ── Cascade trades (opener.cascade) ────────────────────────────────────────────────────────────────────
@@ -1591,7 +1591,7 @@ internal sealed class BacktestRunner
 	private List<TimeSpan> CascadeReadTimes()
 	{
 		var cadence = TimeSpan.FromMinutes(_cascadeCadenceMinutes);
-		var first = ParsingHelpers.TryParseClockTime(_config.Opener.EarliestEntryTimeEt, out var earliest) ? earliest : MarketOpenTime + cadence;
+		var first = ParsingHelpers.TryParseClockTime(_config.Opener.EarliestEntryTimeEt, out var earliest) ? earliest : MarketOpenTime + cadence;   // an instant: the readings are of instants
 		var last = ParsingHelpers.TryParseClockTime(_config.Opener.LatestEntryTimeEt, out var latest) ? latest : MarketCloseTime - TimeSpan.FromMinutes(1);
 		var times = new List<TimeSpan>();
 		for (var t = first; t <= last; t += cadence) times.Add(t);
@@ -1656,7 +1656,7 @@ internal sealed class BacktestRunner
 	}
 
 	/// <summary>Runs one cascade reading through the cascade opener and books the trades it proposes. A reading is of an instant T; the
-	/// trade is priced from and stamped at its book minute <paramref name="minuteEt"/> (<see cref="CascadeBookMinute"/>) — decision and
+	/// trade is priced from and stamped at that instant <paramref name="minuteEt"/> (<see cref="CascadeInstant"/>) — decision and
 	/// fill on the same book, as for every other backtest open. <see cref="AdvanceDayThroughAsync"/> calls it in time order after managing
 	/// today's positions up to that minute, so a trade a rule closed earlier in the session no longer holds legs, cash or a place in the book.</summary>
 	private async Task OpenCascadeReadingAsync(DateTime step, IReadOnlySet<string> tickerSet, Analyze.CascadeMoment moment, DateTime minuteEt, CancellationToken cancellation)
@@ -1757,13 +1757,13 @@ internal sealed class BacktestRunner
 			if (second is decimal wing) symbols.Add(MatchKeys.OccSymbol(ticker, date, wing, setup.Right));
 		}
 		if (symbols.Count == 0) return new Dictionary<string, OptionContractQuote>(StringComparer.OrdinalIgnoreCase);
-		var overrides = new QuoteOverrides(Spots: new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase) { [ticker] = moment.Spot }, ZeroDteWindow: ZeroDteWindow(MarketTime.EtToInstant(minuteEt), MarketTime.EtToInstant(date.Add(MarketCloseTime))));
+		var overrides = new QuoteOverrides(Spots: new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase) { [ticker] = moment.Spot }, ZeroDteWindow: ZeroDteWindow(minuteEt, MarketTime.EtToInstant(date.Add(MarketCloseTime))));
 		var snapshot = await _quotes.GetQuotesAsync(minuteEt, symbols, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ticker }, cancellation, overrides);
 		// Only the legs asked for: the store expands a requested expiry into its near-money chain, which the trade must not pick from.
 		return snapshot.Options.Where(kv => symbols.Contains(kv.Key)).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
 	}
 
-	/// <summary>Scans each minute of the trading day (09:30 → 16:00 ET — see <see cref="MarketOpenTime"/>) and opens the first proposal
+	/// <summary>Scans each decision instant of the trading day (09:31 → 16:00 ET) and opens the first proposal
 	/// that clears the score + cash gates. Spot is taken from the per-minute close of the configured
 	/// ticker's intraday CSV; 0DTE TTE shrinks linearly to 16:00. One open per day max (early-exit on
 	/// first fill). Returns <c>HasIntraday=false</c> when minute data is missing for any ticker —
@@ -1771,7 +1771,7 @@ internal sealed class BacktestRunner
 	/// before its decision, so every open is sized and guarded against the book at that minute.</summary>
 	private async Task<DailyOpenScanResult> TryOpenAcrossDayAsync(DateTime step, HashSet<string> tickerSet, RuleEvaluator evaluator, OpenCandidateEvaluator openEvaluator, CancellationToken cancellation)
 	{
-		// The book after the 09:30 rule pass (the legacy and oracle paths score against it) and the day's signals (date-only).
+		// The book after the 09:31 rule pass (the legacy and oracle paths score against it) and the day's signals (date-only).
 		var postMgmt = await _positions.GetOpenPositionsAsync(step, tickerSet, cancellation);
 		var (postCash, postAccount) = await _positions.GetAccountStateAsync(step, cancellation);
 		var postSignals = await AIPipelineHelper.ComputeTechnicalSignalsAsync(tickerSet, _closeCache, _config.Indicators.TechnicalFilter, step, cancellation);
@@ -1791,7 +1791,7 @@ internal sealed class BacktestRunner
 			var bars = await _intradayBars.GetBarsAsync(t, openUtc, closeUtc, BarInterval.M1, includeExtended: false, cancellation);
 			if (bars.Count == 0)
 			{
-				// Fall back to legacy path: caller runs the once-per-day opener at 09:30.
+				// Fall back to legacy path: caller runs the once-per-day opener at 09:31.
 				var postQuotes = await AIPipelineHelper.FetchQuotesWithHypotheticals(postMgmt, tickerSet, step, _quotes, _config, cancellation);
 				var postCtx = new EvaluationContext(step, postMgmt, postQuotes.Underlyings, postQuotes.Options, postCash, postAccount, postSignals);
 				var legacy = await openEvaluator.EvaluateAsync(postCtx, cancellation);
@@ -1866,14 +1866,14 @@ internal sealed class BacktestRunner
 		if (!_oracle && (earliestEntry.HasValue || latestEntry.HasValue) && timestampList.Count > 0)
 			timestampList = timestampList.Where(t =>
 			{
-				var tod = MarketTime.ToEt(t).TimeOfDay;
+				var tod = MarketTime.ToEt(t + BarLength).TimeOfDay;   // the bar's decision instant, as live compares its tick
 				return (!earliestEntry.HasValue || tod >= earliestEntry.Value) && (!latestEntry.HasValue || tod <= latestEntry.Value);
 			}).ToList();
 
 		var batchSize = Math.Max(1, Environment.ProcessorCount);
 		var parallelOpts = new ParallelOptions { MaxDegreeOfParallelism = batchSize, CancellationToken = cancellation };
 
-		// Oracle (a lookahead research benchmark, not a simulation): score every minute against the book after the 09:30 pass, pick the
+		// Oracle (a lookahead research benchmark, not a simulation): score every minute against the book after the 09:31 pass, pick the
 		// (minute, proposal) pair with the best expiry P&L, then advance the session to that minute and size the open from the book there.
 		if (_oracle)
 		{
@@ -1918,7 +1918,7 @@ internal sealed class BacktestRunner
 		for (int batchStart = 0; batchStart < timestampList.Count && !entryDecided && opened < _topNPerStep; )
 		{
 			cancellation.ThrowIfCancellationRequested();
-			await AdvanceDayThroughAsync(step, evaluator, tickerSet, MarketTime.ToEt(timestampList[batchStart]).DateTime, cancellation);
+			await AdvanceDayThroughAsync(step, evaluator, tickerSet, MarketTime.ToEt(timestampList[batchStart] + BarLength).DateTime, cancellation);
 			var positions = await _positions.GetOpenPositionsAsync(step, tickerSet, cancellation);
 			var (cash, accountValue) = await _positions.GetAccountStateAsync(step, cancellation);
 			var bookVersion = _book.Fills.Count;
@@ -1933,11 +1933,12 @@ internal sealed class BacktestRunner
 			for (int i = 0; i < batchCount && !entryDecided && opened < _topNPerStep; i++)
 			{
 				var minuteUtc = timestampList[batchStart + i];
-				await AdvanceDayThroughAsync(step, evaluator, tickerSet, MarketTime.ToEt(minuteUtc).DateTime, cancellation);
+				var decisionEt = MarketTime.ToEt(minuteUtc + BarLength).DateTime;
+				await AdvanceDayThroughAsync(step, evaluator, tickerSet, decisionEt, cancellation);
 				if (_book.Fills.Count != bookVersion) { next = batchStart + i; break; }
 				if (batchResults[i] is not { } mr) continue;
 
-				var minuteTimeEt = MarketTime.ToEt(minuteUtc).TimeOfDay;
+				var minuteTimeEt = decisionEt.TimeOfDay;
 				if (earliestEntry.HasValue && minuteTimeEt < earliestEntry.Value) continue;
 				if (latestEntry.HasValue && minuteTimeEt > latestEntry.Value) continue;
 				// Only the top-ranked candidate(s) up to _topNPerStep are ever attempted — never a lower-ranked fallback. entryDecided
@@ -1978,14 +1979,11 @@ internal sealed class BacktestRunner
 		OpenCandidateEvaluator openEvaluator,
 		CancellationToken cancellation)
 	{
-		// Build per-minute spot dict. Skip when any required ticker has no bar at this minute — the
-		// opener's bootstrap would have no spot to work with. The minute's legs price off the quote store's
-		// row M — the book struck at M+1:00 (QuoteStoreCache.BookInstant) — and the entry fills on that same
-		// book, so the strike-selection spot is the price at that same instant: the bar's close. (An earlier
-		// in-bar anchor — the open, then the (Open+Close)/2 midpoint mimicking live's :30 tick — paired a
-		// pre-book spot with the M+1:00 book.) On gap-day 09:30 bars the official open print lags the option
-		// book (composed-open lag: constituents stagger in over the first minute); the opener still corrects
-		// any residual via ParitySpotGuard once the minute's chain is in hand.
+		// Build per-instant spot dict. Skip when any required ticker has no bar here — the opener's bootstrap would have no spot to work
+		// with. The decision is at the bar's close (its decision instant): the legs price off the books struck then and the entry fills on
+		// that same book, so the strike-selection spot is the price at that same instant, the bar's close. On gap-day 09:30 bars the
+		// official open print lags the option book (composed-open lag: constituents stagger in over the first minute); the opener still
+		// corrects any residual via ParitySpotGuard once the instant's chain is in hand.
 		var minuteSpots = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
 		foreach (var t in tickerSet)
 		{
@@ -1993,11 +1991,8 @@ internal sealed class BacktestRunner
 			minuteSpots[t] = bar.Close;
 		}
 
-		// Convert the bar's UTC timestamp back to ET-naive (DateTimeKind.Unspecified) so it matches
-		// the simulator's ET-wall-clock convention.
-		var minuteEt = MarketTime.ToEt(minuteUtc).DateTime;
-
-		var minuteOverrides = new QuoteOverrides(Spots: minuteSpots, ZeroDteWindow: ZeroDteWindow(minuteUtc, closeUtc));
+		var minuteEt = MarketTime.ToEt(minuteUtc + BarLength).DateTime;
+		var minuteOverrides = new QuoteOverrides(Spots: minuteSpots, ZeroDteWindow: ZeroDteWindow(minuteEt, closeUtc));
 		var postQuotes = await AIPipelineHelper.FetchQuotesWithHypotheticals(postMgmt, tickerSet, minuteEt, _quotes, _config, cancellation, minuteOverrides);
 		var postCtx = new EvaluationContext(minuteEt, postMgmt, postQuotes.Underlyings, postQuotes.Options, postCash, postAccount, postSignals);
 		var proposals = await openEvaluator.EvaluateAsync(postCtx, cancellation, minuteOverrides);
@@ -2222,7 +2217,7 @@ internal sealed class BacktestRunner
 			// Skip weekends and NYSE holidays. Pricing the chain on a closed-market day yields zero MTM
 			// for every leg (no bar) which would mis-report drawdown as if positions had imploded.
 			if (MarketCalendar.IsOpen(d))
-				yield return d.Add(MarketOpenTime);
+				yield return d.Add(WatchClock.FirstDecisionEt);
 			d = d.AddDays(1);
 		}
 	}

@@ -18,7 +18,7 @@ A C# command-line tool for reviewing Webull trading activity end-to-end. It gene
 - **GEX, VEX & Cascade Screeners**: 2D dealer-gamma (GEX) and vanna (VEX) exposure heatmaps over the option chain (strikes × expirations, build-up, or intraday migration), gamma-squeeze screener, market-wide Top Options leaderboard (`analyze top`), and 0DTE intraday regime screener (`analyze cascade`: Bear Cascade, Bear Trap, Bull Cascade, Bull Trap, Neutral)
 - **Broker & Clipboard Utilities**: Preview/place/replace/cancel orders, close/flatten open option positions, OCR snipped Webull order tickets straight from the clipboard (`clipboard order`), inspect status and fill history, pull the cash-record ledger, list app subscriptions, check positions, and manage OpenAPI trade tokens
 - **AI Proposal & Auto-Execution Engine**: Run one-shot (`scan`), continuous loop (`watch`), historical-replay (`replay`), or full historical-backtest (`backtest`) evaluation for management rules (including `TrailingStopRule` with marketable close chasing) and opening ideas (scorer-ranked structures, `zeroDteGate`, and signal-driven `opener.cascade` 0DTE setups), with opt-in live order submission and automatic limit repricing
-- **Real-NBBO Option Data & Trading-Time Clock**: The backtester prices every leg off real minute NBBO (`data/quotes.db` SQLite store) with real open interest (`data/oi`) and a fitted trading-time clock (`data/clock`) — maintained via built-in ThetaData gRPC backfills (`wa data backfill quotes|ohlcv|oi`), post-backfill verification (`wa data verify`), and live Schwab/Webull capture
+- **Real-NBBO Option Data & Trading-Time Clock**: The backtester prices every leg off real minute NBBO (`data/history.db` SQLite store) with real open interest (`data/oi`) and a fitted trading-time clock (`data/clock`) — maintained via built-in ThetaData gRPC backfills (`wa data backfill quotes|ohlcv|oi`), post-backfill verification (`wa data verify`), and live Schwab/Webull capture
 - **Fee Tracking**: Commissions and fees embedded in the order data
 - **Cash Tracking**: Tracks current cash in hand starting from an optional initial amount
 - **Multiple Output Modes**:
@@ -430,7 +430,7 @@ Classifies the intraday 0DTE market regime into **Bear Cascade**, **Bear Trap**,
 wa analyze cascade <ticker> [--dte <n>] [--strike-range <pct>] [--max-strikes <n>] [--trigger <score>] [--exante] [--vendor webull|schwab] [--spot <TICKER:PRICE>] [--date <when>]
 ```
 
-Every live run appends its chain to `data/iv` (feeding the volume-pace factor) and its regime reading to `data/cascade` (`CascadeLog`), and the same live reader (`CascadeLiveReader`) drives the opt-in `opener.cascade` 0DTE trades in `wa ai watch` and `wa ai scan`. A past `--date` (`YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`) replays causally offline from `data/oi/<TICKER>/<DATE>.jsonl` + `data/quotes.db` minute NBBO + RTH minute bars without touching disk.
+Every live run appends its chain to `data/iv` (feeding the volume-pace factor) and its regime reading to `data/cascade` (`CascadeLog`), and the same live reader (`CascadeLiveReader`) drives the opt-in `opener.cascade` 0DTE trades in `wa ai watch` and `wa ai scan`. A past `--date` (`YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`) replays causally offline from `data/oi/<TICKER>/<DATE>.jsonl` + `data/history.db` minute NBBO + RTH minute bars without touching disk.
 
 Examples:
 
@@ -465,7 +465,7 @@ The directional-trend companion to `analyze gex` / `analyze sentiment`. Shows th
 # Live regime read for the ticker's merged AI config
 wa analyze regime XSP
 
-# Historical: score the regime as of a past instant from the captured minute NBBO (data/quotes.db)
+# Historical: score the regime as of a past instant from the captured minute NBBO (data/history.db)
 wa analyze regime XSP --date 2026-06-12T09:35
 ```
 
@@ -1087,7 +1087,7 @@ ai backtest only:
   --since <date>           Start date YYYY-MM-DD. Default: Jan 1 of current year.
   --until <date>           End date YYYY-MM-DD. Default: today.
   --starting-cash <amt>    Starting cash balance. Default: 10000.
-  --quote-db <path>        Override the SQLite quote-store path. Default: data/quotes.db.
+  --history-db <path>        Override the SQLite quote-store path. Default: data/history.db.
   --fee-per-contract <amt> Per-leg-contract commission. Ticker defaults: SPX/SPXW $1.14, XSP $0.55, NDX $1.30, equity/ETF $0.05.
   --iv-hv-premium <ratio>  IV/HV multiplier for non-SPY tickers (SPY uses real VIX). Default: 1.15.
   --smile <mode>           Volatility smile model for BS-fallback legs: 'off' or 'static'. Default: static.
@@ -1139,7 +1139,7 @@ ai compare only (live picks vs backtest, scored strategies):
   --starting-cash <amt>    Starting cash of both paths; each sizes from its own equity. Default: 10000.
   --lots <n>               Fixed contracts per trade on both paths (no compounding).
   --fee-per-contract <amt> Per-leg-contract commission. Ticker defaults as for ai backtest.
-  --quote-db <path>        Override the SQLite quote-store path. Default: data/quotes.db.
+  --history-db <path>        Override the SQLite quote-store path. Default: data/history.db.
   --show-fills             Also print each path's fill ledger.
 ```
 
@@ -1209,7 +1209,7 @@ Mechanics:
 
 - **Opener minute loop.** For each trading day, the runner walks `data/intraday/<TICKER>/<date>.csv` minute by minute. At each minute it re-prices the chain at the minute's `bar.Open` spot with a remaining-session TTE, evaluates the opener, and opens the first proposal that clears `opener.minScoreToOpen` + cash + qty gates. If no minute crosses, no fill for the day. Falls back to a single 09:30 fill when no minute data exists.
 - **Intraday SL/TP.** Replaces the legacy bar.High/bar.Low 2-point sampling with a chronological minute walk: re-prices each open position at every minute's spot and fires SL or TP at the first real crossing. Skips the walk entirely when both thresholds are at 1.0 (effectively off), so the existing TP-off / SL-off SPXW config carries zero added overhead.
-- **Pricing.** Real minute NBBO from the SQLite quote store (`data/quotes.db`) — marks at mid, fills cross the actual spread. Legs the store doesn't cover fall back to Black-Scholes + SMILE-scaled skew, with the ATM anchor read from the matching VIX tenor (VIX1D for 0–1 DTE, VIX9D for 2–9, VIX for 10+). The summary reports per-leg pricing provenance so you can gate results on real-quote coverage; a window with no real NBBO at all warns instead of silently reporting no fills.
+- **Pricing.** Real minute NBBO from the SQLite quote store (`data/history.db`) — marks at mid, fills cross the actual spread. Legs the store doesn't cover fall back to Black-Scholes + SMILE-scaled skew, with the ATM anchor read from the matching VIX tenor (VIX1D for 0–1 DTE, VIX9D for 2–9, VIX for 10+). The summary reports per-leg pricing provenance so you can gate results on real-quote coverage; a window with no real NBBO at all warns instead of silently reporting no fills.
 - **Broker realism.** Models Webull's ~15:30 ET forced liquidation of ITM 0DTE short legs on physically-settled roots (cash-settled index roots like XSP/SPXW are exempt) and settles expirations at bar.Close intrinsic.
 - **Oracle mode (`--oracle`).** Forward-simulates each minute's proposal to expiry intrinsic and opens the (minute, proposal) pair with the highest realized P&L for that day. Lookahead by design; use to size the gap between the realistic scan and a perfectly-timed entry.
 
@@ -1269,15 +1269,18 @@ Key flags: `--rsi-low` / `--rsi-high` / `--bb-k` / `--interval` shape the signal
 
 ### Option Data (quotes + OI)
 
-`wa ai backtest` prices every leg off **real minute NBBO** — there is no synthetic-spread / trade-bar pricing path. Two canonical, vendor-independent stores back it (same format regardless of source, so a historical backfill and a live capture are interchangeable):
+`wa ai backtest` prices every leg off **real minute NBBO** — there is no synthetic-spread / trade-bar pricing path. Two canonical stores of vendor history back it, both pulled from ThetaData:
 
-- **`data/quotes.db`** — a single SQLite database of minute NBBO (`quotes`) and trade-bar (`ohlcv`) time-series (ticker, expiry, minute, strike, right, bid, ask, sizes / OHLCV). The price/fill foundation: marks at mid, fills cross the real spread. Override per run with `--quote-db`; maintain and verify with `wa data vacuum / optimize / check / stats / verify`.
+- **`data/history.db`** — a single SQLite database of minute NBBO (`quotes`) and trade-bar (`ohlcv`) time-series (ticker, expiry, minute, strike, right, bid, ask, sizes / OHLCV). The price/fill foundation: marks at mid, fills cross the real spread. Override per run with `--history-db`; maintain and verify with `wa data vacuum / optimize / check / stats / verify`.
 - **`data/oi/<TICKER>/<DATE>.jsonl`** — one daily full-chain snapshot (`underlyingPrice` + `options[]` with `openInterest` and `iv`). OI is constant intraday, so one record/day feeds the GEX / VEX / cascade / max-pain factors.
 
 How they're filled:
 
-- **Historical backfill** — built-in `wa data backfill quotes | ohlcv | oi` commands stream minute NBBO, minute trade bars, and daily EOD open interest directly from ThetaData over gRPC (normalized to start-of-bar stamps at ingest) into `data/quotes.db` and `data/oi`, driven by `scripts/daily_backfill.sh` in the evenings (≥19:00 ET) followed by `wa data verify` and `wa data clock`.
-- **Forward capture** — the `wa-scraper` (Schwab primary, Webull backup) writes the same stores live, ±10% strike-banded.
+- **Historical backfill** — built-in `wa data backfill quotes | ohlcv | oi` commands stream minute NBBO, minute trade bars, and daily EOD open interest directly from ThetaData over gRPC (normalized to start-of-bar stamps at ingest) into `data/history.db` and `data/oi`, driven by `scripts/daily_backfill.sh` in the evenings (≥19:00 ET) followed by `wa data verify` and `wa data clock`.
+
+Live books are kept apart from history:
+
+- **`data/live.db`** — every Schwab chain `wa ai watch` and `wa ai scan` fetched at a minute-boundary decision instant, exactly as the vendor returned it (bid/ask/sizes, OI, volume, vendor IV, quote time). Never mixed into `history.db`: the two vendors' books can differ on the same instant (a wide opening-minute book), so live's decisions are replayed on the books live actually saw.
 
 > The old `wa options` subsystem (discover / backfill / audit / chain / reprice), the per-expiry CSV quote store, and the massive.com option-bar catalog were all retired with the move to real NBBO in SQLite. massive remains only as an underlying intraday-tape source (see the AI history section).
 
@@ -1286,21 +1289,21 @@ How they're filled:
 `wa data` snapshots and restores the local data directory, maintains and verifies the SQLite quote store, runs ThetaData backfills, and calibrates the trading-time clock.
 
 ```bash
-# Back up the top-level setting files (configs, orders, ledgers — ~MBs, excluding quotes.*) to a timestamped tar.gz under <BaseDir>/backups/
+# Back up the top-level setting files (configs, orders, ledgers — ~MBs, excluding history.db and live.db) to a timestamped tar.gz under <BaseDir>/backups/
 wa data backup
 
-# Full backup including the quote store (quotes.*) and market-data subdirectories (oi/, intraday/, ... — many GB)
+# Full backup including the market-data stores (history.db, live.db) and market-data subdirectories (oi/, intraday/, ... — many GB)
 wa data backup --full
 
 # Back up to a specific path
 wa data backup -o /mnt/d/wa-backups/before-sweep.tar.gz
 
 # Restore the most recent backup (refuses to overwrite an existing data/ without --force);
-# --settings restores only the top-level setting files, leaving data subdirectories and quotes.* untouched
+# --settings restores only the top-level setting files, leaving data subdirectories, history.db and live.db untouched
 wa data restore
 wa data restore -i /mnt/d/wa-backups/before-sweep.tar.gz --force
 
-# SQLite quote-store maintenance & verification (data/quotes.db; every command takes --db for an alternate store)
+# SQLite quote-store maintenance & verification (data/history.db; every command takes --db for an alternate store)
 wa data vacuum              # rebuild to reclaim freelist pages + truncate the WAL (pass --force to defragment even when <256 MB reclaimable)
 wa data optimize            # PRAGMA optimize (cheap, safe any time); --analyze forces a full ANALYZE
 wa data check               # integrity_check (--quick for quick_check)
@@ -1321,7 +1324,7 @@ Backups default to **settings-only** (a full backup is opt-in via `--full`). Wit
 
 ### Schwab Command
 
-Authenticates the Schwab chains API, which serves as an alternate live option-quote source (`--vendor schwab` on `report` / `analyze` / `ai scan` / `ai watch`) and as the primary vendor for the `wa-scraper` forward capture. Credentials live in `api-config.json`.
+Authenticates the Schwab chains API, which serves as an alternate live option-quote source (`--vendor schwab` on `report` / `analyze` / `ai scan` / `ai watch`) and as the vendor whose chains the watch and scan record to `data/live.db`. Credentials live in `api-config.json`.
 
 ```bash
 # Three-legged OAuth: prints the authorize URL, takes the pasted post-login redirect URL,
@@ -2058,7 +2061,7 @@ The parent strategy shows the net debit/credit and contributes to P&L calculatio
 - **Spectre.Console** (0.57.1): Console formatting and tables
 - **Spectre.Console.Cli** (0.55.0): Command-line argument parsing with validation
 - **EPPlus** (8.6.1): Excel file generation
-- **Microsoft.Data.Sqlite** (10.0.9): the minute-NBBO and OHLCV quote store (`data/quotes.db`)
+- **Microsoft.Data.Sqlite** (10.0.9): the minute-NBBO and OHLCV quote store (`data/history.db`)
 - **Grpc.Net.Client** (2.84.0), **Google.Protobuf** (3.36.2), **ZstdSharp.Port** (0.8.8): ThetaData gRPC streaming client for `wa data backfill` and `wa data clock`
 - **SkiaSharp** (3.119.1): Image preprocessing for `wa clipboard order` OCR
 

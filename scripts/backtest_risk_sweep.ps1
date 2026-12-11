@@ -26,7 +26,7 @@ cash", so 0.20 and 0.25 will likely look near-identical (a prior run reported 15
 Max drawdown here is the engine's MTM equity-curve DD (cash + mark-to-market of open
 positions), the authoritative number -- not a realized-only reparse.
 
-Run (sequential; concurrent backtests contend on quotes.db):
+Run (sequential; concurrent backtests contend on history.db):
   powershell -ExecutionPolicy Bypass -File .\scripts\backtest_risk_sweep.ps1
 Watch from another window:
   Get-Content "$env:LOCALAPPDATA\WebullAnalytics\sweeps\risk-sweep-*\sweep.log" -Wait -Tail 20

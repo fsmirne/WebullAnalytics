@@ -5,7 +5,7 @@ The 2022-2024 stretch backtests ~2x faster per session than 2025-2026. The benig
 density (SPY's $1 grid inside the ±10% pull band holds ~half the strikes at half the spot); this script
 exists to rule out the non-benign ones. Each check maps to a defect hypothesis:
 
-  H1 missing sessions        - quotes.db has no rows for a trading day (engine silently skips it)
+  H1 missing sessions        - history.db has no rows for a trading day (engine silently skips it)
   H2 truncated sessions      - a session's minute coverage stops early (partial pull)
   H3 thin strikes            - strikes far below the ~0.2*spot the $1 grid implies (band mis-centered/partial)
   H4 missing expiries        - no front (5-15 DTE) or back (30-45 DTE) expiry quoted => opener structurally dead
@@ -13,14 +13,14 @@ exists to rule out the non-benign ones. Each check maps to a defect hypothesis:
   H6 engine short-circuits   - fills anomalies: near-zero debits (free-trade bug class), weekend/phantom
                                expiries, opens collapsing to zero in a regime, entry minutes drifting off 09:30
 
-Run AFTER the backtest cells complete (quotes.db reads contend with a running backtest).
+Run AFTER the backtest cells complete (history.db reads contend with a running backtest).
 Usage: audit_fullperiod_data.py <sweep-dir> [since] [until]
 """
 import bisect, csv, datetime, json, os, sqlite3, sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
-# WA_DATA_DIR -> LOCALAPPDATA (native Windows Python — the preferred host for quotes.db work: NTFS-native I/O and same-OS WAL locking as wa.exe) -> WSL /mnt/c fallback.
+# WA_DATA_DIR -> LOCALAPPDATA (native Windows Python — the preferred host for history.db work: NTFS-native I/O and same-OS WAL locking as wa.exe) -> WSL /mnt/c fallback.
 DATA = Path(os.environ.get('WA_DATA_DIR') or (Path(os.environ['LOCALAPPDATA']) / 'WebullAnalytics' / 'data' if os.environ.get('LOCALAPPDATA') else next(iter(sorted(Path('/mnt/c/Users').glob('*/AppData/Local/WebullAnalytics/data'))), 'MISSING-set-WA_DATA_DIR')))
 SINCE = sys.argv[2] if len(sys.argv) > 2 else '2022-01-01'
 UNTIL = sys.argv[3] if len(sys.argv) > 3 else '2026-07-20'
@@ -31,7 +31,7 @@ def iso(d8v): s = str(d8v); return f'{s[:4]}-{s[4:6]}-{s[6:8]}'
 
 spy = {r['date']: float(r['close']) for r in csv.DictReader(open(DATA / 'history' / 'SPY.csv')) if SINCE <= r['date'] <= UNTIL}
 sessions = sorted(spy)
-con = sqlite3.connect(f'file:{(DATA / "quotes.db").as_posix()}?mode=ro', uri=True)
+con = sqlite3.connect(f'file:{(DATA / "history.db").as_posix()}?mode=ro', uri=True)
 
 print(f'== audit {SINCE}..{UNTIL}: {len(sessions)} calendar sessions ==')
 
@@ -103,7 +103,7 @@ def dcount(a, b):   # trading days in [a, b] inclusive (d8 ints)
     return hi - lo
 empty, holes, trunc7 = [], [], []
 last_session_d8 = d8(sessions[-1])
-# Vendor-proven interior gaps (known_holes table in quotes.db, curated at seal time by the backfill's
+# Vendor-proven interior gaps (known_holes table in history.db, curated at seal time by the backfill's
 # completeness check) are netted out of the HOLE signature — they're documented reality, not pull defects.
 try:
     kh = defaultdict(set)

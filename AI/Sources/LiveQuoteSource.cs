@@ -18,8 +18,22 @@ internal enum QuoteVendor { Webull, Schwab }
 internal sealed class LiveQuoteSource : IQuoteSource
 {
 	private readonly QuoteVendor _vendor;
+	private readonly LiveBookStore? _recorder;
+	private readonly LiveBookStore? _replay;
 
-	public LiveQuoteSource(QuoteVendor vendor = QuoteVendor.Webull) => _vendor = vendor;
+	/// <param name="recorder">When set, every Schwab chain fetched is recorded there for the decision instant it was fetched for (the watch and scan).</param>
+	public LiveQuoteSource(QuoteVendor vendor = QuoteVendor.Webull, LiveBookStore? recorder = null) : this(vendor, recorder, null) { }
+
+	private LiveQuoteSource(QuoteVendor vendor, LiveBookStore? recorder, LiveBookStore? replay)
+	{
+		_vendor = vendor;
+		_recorder = recorder;
+		_replay = replay;
+	}
+
+	/// <summary>The Schwab source serving the chains recorded in <paramref name="store"/> for each decision instant instead of fetching: every step
+	/// after the fetch (the quote-time anchor, the IV normalization, the spot filter) is the live code itself. A window with no recording returns no chain.</summary>
+	internal static LiveQuoteSource Replaying(LiveBookStore store) => new(QuoteVendor.Schwab, null, store);
 
 	/// <summary>The single seam every live-quote command resolves its vendor through so scan/watch/analyze/
 	/// report/gex/regime all choose identically. Precedence: an explicit <c>--vendor</c> flag
@@ -47,7 +61,7 @@ internal sealed class LiveQuoteSource : IQuoteSource
 		DateTime asOf, IReadOnlySet<string> optionSymbols, IReadOnlySet<string> tickers,
 		CancellationToken cancellation, QuoteOverrides overrides = default)
 	{
-		var (options, spots) = _vendor == QuoteVendor.Schwab
+		var (options, spots, fetchedAtEt) = _vendor == QuoteVendor.Schwab
 			? await FetchSchwabAsync(asOf, optionSymbols, tickers, cancellation)
 			: await FetchWebullAsync(optionSymbols, cancellation);
 
@@ -65,7 +79,7 @@ internal sealed class LiveQuoteSource : IQuoteSource
 		// book (anchor today's open) from a prior session's leftover book (anchor last close). Schwab stamps every quote
 		// (quoteTimeInLong); Webull's QuoteTime is a last-trade time, so it clears the stamp and the clock rule applies.
 		OptionMath.LiveQuotesStruckAt = _vendor == QuoteVendor.Schwab
-			? QuoteSanity.FreshestLiveQuoteTimeForAnchor(options, MarketTime.NowEt())
+			? QuoteSanity.FreshestLiveQuoteTimeForAnchor(options, fetchedAtEt)
 			: (WebullOptionsClient.LastFetchHadLivePremarketBook ? MarketTime.EtToInstant(MarketTime.NowEt()) : null);
 		var rebased = NormalizeIvs(options, spots);
 
@@ -79,7 +93,7 @@ internal sealed class LiveQuoteSource : IQuoteSource
 	/// <summary>Webull strategy/list chain + queryBatch fallback. Returns the full chain for each requested
 	/// root plus the underlying spot, regardless of which symbols were asked for (one placeholder per root
 	/// suffices to trigger the chain fetch).</summary>
-	private static async Task<(IReadOnlyDictionary<string, OptionContractQuote> Options, IReadOnlyDictionary<string, decimal> Spots)> FetchWebullAsync(
+	private static async Task<(IReadOnlyDictionary<string, OptionContractQuote> Options, IReadOnlyDictionary<string, decimal> Spots, DateTime FetchedAtEt)> FetchWebullAsync(
 		IReadOnlySet<string> optionSymbols, CancellationToken cancellation)
 	{
 		// Build minimal PositionRow stubs for each option symbol so the fetcher can be reused.
@@ -97,22 +111,18 @@ internal sealed class LiveQuoteSource : IQuoteSource
 		var config = LoadApiConfig();
 		if (config.Webull.Headers.Count == 0) throw new InvalidOperationException("api-config.json has no headers. Run 'sniff' first.");
 
-		return await WebullOptionsClient.FetchOptionQuotesAsync(config, rows, cancellation);
+		var (options, spots) = await WebullOptionsClient.FetchOptionQuotesAsync(config, rows, cancellation);
+		return (options, spots, MarketTime.NowEt());
 	}
 
 	/// <summary>Schwab chains-API source. Fetches one full strike ladder (<c>range=ALL</c>) per underlying root
 	/// over the [min,max] expiry window the requested symbols span — the same full-chain shape the Webull path
 	/// returns, so the opener's strike enumeration is unaffected. Roots requested only for a spot (no option
 	/// legs) fetch the current day's chain purely to surface the underlying price. Requires <c>wa schwab login</c>.</summary>
-	private static async Task<(IReadOnlyDictionary<string, OptionContractQuote> Options, IReadOnlyDictionary<string, decimal> Spots)> FetchSchwabAsync(
+	private async Task<(IReadOnlyDictionary<string, OptionContractQuote> Options, IReadOnlyDictionary<string, decimal> Spots, DateTime FetchedAtEt)> FetchSchwabAsync(
 		DateTime asOf, IReadOnlySet<string> optionSymbols, IReadOnlySet<string> tickers, CancellationToken cancellation)
 	{
-		var configPath = Program.ResolvePath(Program.ApiConfigPath);
-		var config = LoadApiConfig();
-		if (config.Schwab is null || string.IsNullOrEmpty(config.Schwab.RefreshToken))
-			throw new InvalidOperationException("schwab vendor needs Schwab credentials in api-config.json. Run 'wa schwab login' first.");
-
-		var token = await SchwabAuthClient.GetAccessTokenAsync(config.Schwab, configPath, cancellation);
+		var token = _replay == null ? await SchwabTokenAsync(cancellation) : null;
 
 		// Group the requested expiries by root so each underlying is fetched once over exactly the window it
 		// needs. Roots that appear only in `tickers` (spot lookup, no legs) get today's chain for the spot.
@@ -132,13 +142,38 @@ internal sealed class LiveQuoteSource : IQuoteSource
 
 		var options = new Dictionary<string, OptionContractQuote>(StringComparer.OrdinalIgnoreCase);
 		var spots = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+		var fetchedAt = DateTime.MinValue;
 		foreach (var (root, window) in windows)
 		{
-			var (spot, quotes) = await SchwabOptionsClient.FetchChainAsync(token, root, window.Min, window.Max, cancellation, strikeCount: 0);
-			if (spot is > 0m) spots[root] = spot.Value;
-			foreach (var q in quotes) options[q.ContractSymbol] = q;
+			var chain = token != null
+				? await FetchSchwabChainAsync(token, asOf, root, window.Min, window.Max, cancellation)
+				: _replay!.Load(asOf, VendorName(QuoteVendor.Schwab), root, window.Min, window.Max);
+			if (chain == null) continue;
+			if (chain.Spot is > 0m) spots[root] = chain.Spot.Value;
+			foreach (var q in chain.Quotes) options[q.ContractSymbol] = q;
+			if (chain.FetchedAtEt > fetchedAt) fetchedAt = chain.FetchedAtEt;
 		}
-		return (options, spots);
+		return (options, spots, fetchedAt == DateTime.MinValue ? asOf : fetchedAt);
+	}
+
+	private static async Task<string> SchwabTokenAsync(CancellationToken cancellation)
+	{
+		var config = LoadApiConfig();
+		if (config.Schwab is null || string.IsNullOrEmpty(config.Schwab.RefreshToken))
+			throw new InvalidOperationException("schwab vendor needs Schwab credentials in api-config.json. Run 'wa schwab login' first.");
+		return await SchwabAuthClient.GetAccessTokenAsync(config.Schwab, Program.ResolvePath(Program.ApiConfigPath), cancellation);
+	}
+
+	/// <summary>One live Schwab chain over <paramref name="root"/>'s window, stamped when it returned, and queued to the recorder (when set) under
+	/// the decision instant <paramref name="asOf"/> it was fetched for. Only minute-boundary instants are recorded: a replay decides on the
+	/// backtest's minute grid, so a 5 s management slot's books could never be replayed and would multiply the store twelvefold.</summary>
+	private async Task<RecordedChain> FetchSchwabChainAsync(string token, DateTime asOf, string root, DateOnly from, DateOnly to, CancellationToken cancellation)
+	{
+		var (spot, quotes) = await SchwabOptionsClient.FetchChainAsync(token, root, from, to, cancellation, strikeCount: 0);
+		var chain = new RecordedChain(MarketTime.NowEt(), spot, quotes);
+		if (asOf.TimeOfDay.Ticks % TimeSpan.TicksPerMinute == 0)
+			_recorder?.Enqueue(asOf, VendorName(QuoteVendor.Schwab), root, from, to, chain);
+		return chain;
 	}
 
 	private static ApiConfig LoadApiConfig()

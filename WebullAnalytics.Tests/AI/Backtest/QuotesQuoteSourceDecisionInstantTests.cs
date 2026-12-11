@@ -6,16 +6,16 @@ using Xunit;
 
 namespace WebullAnalytics.Tests.AI.Backtest;
 
-/// <summary>A quote-store row labeled M is the book struck at M+1:00 (<see cref="QuoteStoreCache.BookInstant"/>), so the
-/// spot QuotesQuoteSource pairs with it must be the underlying's price at that same instant — the close of bar M — not
-/// bar M's open (M:00) or the day's open. Without minute bars it falls back to the day's open.</summary>
-public class QuotesQuoteSourceBookInstantTests : IDisposable
+/// <summary>Stored sources are asked by decision instant B: the books struck at B (the store's row labeled B−1:00, ThetaData's end-of-minute
+/// stamp shifted at ingest) and the underlying's price at B, the close of the bar that ended at B — not that bar's open or the day's open.
+/// Without minute bars the spot falls back to the day's open.</summary>
+public class QuotesQuoteSourceDecisionInstantTests : IDisposable
 {
 	private readonly string _tmpDir;
 
-	public QuotesQuoteSourceBookInstantTests()
+	public QuotesQuoteSourceDecisionInstantTests()
 	{
-		_tmpDir = Path.Combine(Path.GetTempPath(), "wa-qqs-book-instant-" + Guid.NewGuid().ToString("N"));
+		_tmpDir = Path.Combine(Path.GetTempPath(), "wa-qqs-decision-instant-" + Guid.NewGuid().ToString("N"));
 		Directory.CreateDirectory(_tmpDir);
 	}
 
@@ -25,23 +25,26 @@ public class QuotesQuoteSourceBookInstantTests : IDisposable
 	}
 
 	private static readonly DateTime Day = new(2026, 10, 16);
-	private static readonly DateTime LabelEt = new(2026, 10, 16, 11, 0, 0, DateTimeKind.Unspecified);
+	private static readonly DateTime DecisionEt = new(2026, 10, 16, 11, 1, 0, DateTimeKind.Unspecified);
 	private const decimal DailyOpen = 7700m;
 
 	[Fact]
-	public void BookInstant_IsOneMinuteAfterTheLabel()
+	public void NbboAt_ReadsTheBookStruckAtTheInstant_NeverOneStruckAfterIt()
 	{
-		Assert.Equal(new DateTime(2026, 10, 16, 9, 31, 0), QuoteStoreCache.BookInstant(new DateTime(2026, 10, 16, 9, 30, 0)));
+		// ThetaData's 11:01:00 book is stored on the row labeled 11:00.
+		var store = new QuoteStoreCache(WriteStoreRow(new DateTime(2026, 10, 16, 11, 0, 0)));
+		Assert.Equal(1.20m, store.NbboAt(Contract, DecisionEt)!.Value.Bid);
+		Assert.Null(store.NbboAt(Contract, DecisionEt.AddMinutes(-1)));
 	}
 
 	[Fact]
-	public async Task DefaultSpot_IsThePriceAtTheBookInstant_TheLabelBarsClose()
+	public async Task DefaultSpot_IsTheCloseOfTheBarThatEndedAtTheInstant()
 	{
-		// Bars 10:59, 11:00, 11:01 ET (14:59Z/15:00Z/15:01Z on an EDT day). Label 11:00 → book at 11:01:00 → 11:00 bar's close.
+		// Bars 10:59, 11:00, 11:01 ET (14:59Z/15:00Z/15:01Z on an EDT day). Instant 11:01:00 → the 11:00 bar's close.
 		WriteMinuteBars("SPXW", ("2026-10-16T14:59:00Z", 7710m, 7711m), ("2026-10-16T15:00:00Z", 7711m, 7712m), ("2026-10-16T15:01:00Z", 7712m, 7713m));
 		var source = BuildSource(withMinuteBars: true);
 
-		var snap = await source.GetQuotesAsync(LabelEt, new HashSet<string>(), new HashSet<string>(new[] { "SPXW" }, StringComparer.OrdinalIgnoreCase), CancellationToken.None);
+		var snap = await source.GetQuotesAsync(DecisionEt, new HashSet<string>(), new HashSet<string>(new[] { "SPXW" }, StringComparer.OrdinalIgnoreCase), CancellationToken.None);
 
 		Assert.Equal(7712m, snap.Underlyings["SPXW"]);
 	}
@@ -51,7 +54,7 @@ public class QuotesQuoteSourceBookInstantTests : IDisposable
 	{
 		var source = BuildSource(withMinuteBars: false);
 
-		var snap = await source.GetQuotesAsync(LabelEt, new HashSet<string>(), new HashSet<string>(new[] { "SPXW" }, StringComparer.OrdinalIgnoreCase), CancellationToken.None);
+		var snap = await source.GetQuotesAsync(DecisionEt, new HashSet<string>(), new HashSet<string>(new[] { "SPXW" }, StringComparer.OrdinalIgnoreCase), CancellationToken.None);
 
 		Assert.Equal(DailyOpen, snap.Underlyings["SPXW"]);
 	}
@@ -81,9 +84,23 @@ public class QuotesQuoteSourceBookInstantTests : IDisposable
 		File.WriteAllText(Path.Combine(dir, $"{Day:yyyy-MM-dd}.csv"), "timestamp_utc,open,high,low,close,volume\n" + string.Join("\n", lines) + "\n");
 	}
 
+	private const string Contract = "SPXW261016C07700000";
+
+	/// <summary>A store holding one <see cref="Contract"/> row (1.20/1.30) labeled <paramref name="labelEt"/>.</summary>
+	private string WriteStoreRow(DateTime labelEt)
+	{
+		var dbPath = WriteEmptyStore();
+		using var conn = new SqliteConnection($"Data Source={dbPath}");
+		conn.Open();
+		using var cmd = conn.CreateCommand();
+		cmd.CommandText = $"INSERT INTO quotes VALUES ('SPXW',20261016,20261016,{(int)labelEt.TimeOfDay.TotalSeconds},7700000,'C',12000,13000,10,10)";
+		cmd.ExecuteNonQuery();
+		return dbPath;
+	}
+
 	private string WriteEmptyStore()
 	{
-		var dbPath = Path.Combine(_tmpDir, "quotes.db");
+		var dbPath = Path.Combine(_tmpDir, "history.db");
 		using var conn = new SqliteConnection($"Data Source={dbPath}");
 		conn.Open();
 		using var schema = conn.CreateCommand();

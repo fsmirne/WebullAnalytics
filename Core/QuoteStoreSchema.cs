@@ -14,9 +14,8 @@ internal readonly record struct QuoteRow(string Root, int Expiry, int Date, int 
 /// volume and the vendor's print count. Same ET <c>date</c>/<c>time_sec</c> convention as <see cref="QuoteRow"/>; bars are START-of-bar labeled as delivered (no relabel).</summary>
 internal readonly record struct OhlcvRow(string Root, int Expiry, int Date, int TimeSec, long StrikeMilli, char Right, long Open, long High, long Low, long Close, long Volume, long Trades, long Vwap);
 
-/// <summary>The canonical quote store's schema (<c>data/quotes.db</c>) and the single row encoders every writer uses, so the store is
-/// byte-identical regardless of which writer or vendor produced a row. Ported verbatim from scripts/import_quotes_sqlite.py
-/// (SCHEMA_SQL and siblings, encode_quote, encode_ohlcv, connect_wal).</summary>
+/// <summary>The canonical quote store's schema (<c>data/history.db</c>) and the single row encoders every writer uses, so the store is
+/// byte-identical regardless of which writer or vendor produced a row.</summary>
 internal static class QuoteStoreSchema
 {
 	internal const string QuotesSql =
@@ -54,8 +53,8 @@ internal static class QuoteStoreSchema
 	internal const string OhlcvSealedSql = "CREATE TABLE IF NOT EXISTS ohlcv_sealed (root TEXT, expiry INTEGER, PRIMARY KEY (root, expiry)) WITHOUT ROWID";
 	internal const string OhlcvKnownHolesSql = "CREATE TABLE IF NOT EXISTS ohlcv_known_holes (root TEXT, expiry INTEGER, date INTEGER, PRIMARY KEY (root, expiry, date)) WITHOUT ROWID";
 
-	/// <summary>Opens the store in WAL mode with a generous busy-timeout — the multi-writer setting that lets the backfill and the
-	/// scraper write while the backtest reads — creating the data and staging tables if absent.</summary>
+	/// <summary>Opens the store in WAL mode with a generous busy-timeout — the setting that lets the backfill
+	/// write while the backtest and analyze commands read — creating the data and staging tables if absent.</summary>
 	internal static SqliteConnection OpenWal(string dbPath)
 	{
 		var conn = new SqliteConnection($"Data Source={dbPath}");

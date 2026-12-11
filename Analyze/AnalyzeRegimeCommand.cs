@@ -30,7 +30,7 @@ internal sealed class AnalyzeRegimeSettings : AILiveTickerSubcommandSettings
 	public string? Account { get; set; }
 
 	[CommandOption("--date <DATE>")]
-	[System.ComponentModel.Description("Evaluation instant (ET): 'now' (default, the live chain), YYYY-MM-DD (that session at 10:00 ET) or YYYY-MM-DDTHH:MM (that minute). A past instant scores the regime offline against the captured minute NBBO in data/quotes.db, with the intraday tape and spot read as of that minute.")]
+	[System.ComponentModel.Description("Evaluation instant (ET): 'now' (default, the live chain), YYYY-MM-DD (that session at 10:00 ET) or YYYY-MM-DDTHH:MM (that minute). A past instant scores the regime offline against the captured minute NBBO in data/history.db, with the intraday tape and spot read as of that minute.")]
 	public string? Date { get; set; }
 
 	/// <summary>The past instant --date pins, or null for the live chain.</summary>
@@ -109,7 +109,7 @@ internal sealed class AnalyzeRegimeCommand : AsyncCommand<AnalyzeRegimeSettings>
 	}
 
 	/// <summary>Offline-historical setup (--date): score the regime against the captured minute NBBO in
-	/// data/quotes.db at the chosen RTH minute, exactly as `ai backtest` does. No broker calls; a nominal
+	/// data/history.db at the chosen RTH minute, exactly as `ai backtest` does. No broker calls; a nominal
 	/// account value is used since regime scoring/components are independent of cash sizing.</summary>
 	private static async Task<RegimeContext> BuildOfflineContextAsync(AIConfig config, AnalyzeRegimeSettings settings, CancellationToken cancellation)
 	{
@@ -129,9 +129,9 @@ internal sealed class AnalyzeRegimeCommand : AsyncCommand<AnalyzeRegimeSettings>
 		Pricing.MarketClock.PinnedDay = DateOnly.FromDateTime(date);   // that day's clock calibration, like the backtest
 		var parametric = new Backtest.BacktestQuoteSource(bars, ivProvider, dividendsByRoot: dividendsByRoot, oiCache: oiCache);
 
-		var quoteDbPath = Program.ResolvePath("data/quotes.db");
+		var quoteDbPath = Program.HistoryDbPath;
 		if (!File.Exists(quoteDbPath))
-			throw new FileNotFoundException($"SQLite quote store not found at '{quoteDbPath}'. Build it with scripts/import_quotes_sqlite.py (the daily backfill keeps it current).");
+			throw new FileNotFoundException($"SQLite quote store not found at '{quoteDbPath}'. Build it with wa data backfill quotes (the daily backfill keeps it current).");
 		var quoteStore = new Backtest.QuoteStoreCache(quoteDbPath, since: date.Date, until: date.Date, sameDayExpiryOnly: false);
 		IQuoteSource quotes = new Backtest.QuotesQuoteSource(bars, quoteStore, parametric, oiCache: oiCache,
 			openerConfig: config.Opener, defaultIv: config.Indicators.IvDefaultPct, strikeStep: config.Indicators.StrikeStep,
@@ -162,9 +162,9 @@ internal sealed class AnalyzeRegimeCommand : AsyncCommand<AnalyzeRegimeSettings>
 		if (!rc.Evaluator.LastRegimeComponents.TryGetValue(ticker, out var components))
 		{
 			if (rc.Offline)
-				AnsiConsole.MarkupLine($"[red]No regime components for {ticker} at {asOf:yyyy-MM-dd HH:mm} ET.[/] No captured NBBO for that minute in data/quotes.db? Try another --date instant (RTH), or check the backfill covers that day.");
+				AnsiConsole.MarkupLine($"[red]No regime components for {ticker} at {asOf:yyyy-MM-dd HH:mm} ET.[/] No captured NBBO for that minute in data/history.db? Try another --date instant (RTH), or check the backfill covers that day.");
 			else
-				AnsiConsole.MarkupLine($"[red]No regime components computed for {ticker}.[/] No spot/chain at {asOf:yyyy-MM-dd HH:mm}? Market is closed — pass [yellow]--date YYYY-MM-DD[/] to inspect a past RTH day from data/quotes.db.");
+				AnsiConsole.MarkupLine($"[red]No regime components computed for {ticker}.[/] No spot/chain at {asOf:yyyy-MM-dd HH:mm}? Market is closed — pass [yellow]--date YYYY-MM-DD[/] to inspect a past RTH day from data/history.db.");
 			return 1;
 		}
 
@@ -256,7 +256,7 @@ internal sealed class AnalyzeRegimeCommand : AsyncCommand<AnalyzeRegimeSettings>
 	{
 		var color = BiasColor(blended);
 		var spotStr = spot > 0m ? $"${spot:F2}" : "[dim]?[/]";
-		var mode = offline ? "  [dim](offline / data/quotes.db)[/]" : "";
+		var mode = offline ? "  [dim](offline / data/history.db)[/]" : "";
 		AnsiConsole.MarkupLine($"[bold]{ticker}[/] regime  spot [yellow]{spotStr}[/]  asof {asOf:yyyy-MM-dd HH:mm}{mode}  [dim](target {repDte}DTE)[/]");
 		AnsiConsole.MarkupLine($"  bias [bold {color}]{blended:+0.00;-0.00}[/]  [italic]{RegimeAnalyzer.StrengthWord(c.Strength)} {RegimeAnalyzer.DirectionWord(c.Direction)}[/]  →  favors {Markup.Escape(c.FavoredSide)}");
 		AnsiConsole.MarkupLine("  " + BuildGauge(blended, 41));

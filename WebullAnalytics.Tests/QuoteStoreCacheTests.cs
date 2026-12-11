@@ -12,20 +12,20 @@ namespace WebullAnalytics.Tests;
 /// the pivot — there is no CSV read path.)</summary>
 public class QuoteStoreCacheTests
 {
-	// Canonical schema — must match scripts/import_quotes_sqlite.py / QuoteStoreWriter exactly.
+	// Canonical schema — must match QuoteStoreSchema exactly.
 	private const string SchemaSql =
 		"CREATE TABLE IF NOT EXISTS quotes (root TEXT, expiry INTEGER, date INTEGER, time_sec INTEGER, " +
 		"strike_milli INTEGER, right TEXT, bid INTEGER, ask INTEGER, bid_size INTEGER, ask_size INTEGER, " +
 		"PRIMARY KEY (root, expiry, date, strike_milli, right, time_sec)) WITHOUT ROWID";
 
-	/// <summary>Builds a temp quotes.db holding the given rows (CSV-shaped "date,time,strike,right,bid,ask,bid_size,ask_size")
+	/// <summary>Builds a temp history.db holding the given rows (CSV-shaped "date,time,strike,right,bid,ask,bid_size,ask_size")
 	/// for SPY expiry 2026-06-18, applying the import's two-sided filter (BOTH bid>0 AND ask>0) and canonical
 	/// encoding (dates yyyymmdd, bid/ask ten-thousandths). Returns the db path.</summary>
 	private static string WriteStore(params string[] rows)
 	{
 		var dir = Path.Combine(Path.GetTempPath(), "qstore_" + Guid.NewGuid().ToString("N"));
 		Directory.CreateDirectory(dir);
-		var dbPath = Path.Combine(dir, "quotes.db");
+		var dbPath = Path.Combine(dir, "history.db");
 		using var conn = new SqliteConnection($"Data Source={dbPath}");
 		conn.Open();
 		using (var schema = conn.CreateCommand()) { schema.CommandText = SchemaSql; schema.ExecuteNonQuery(); }
@@ -58,8 +58,8 @@ public class QuoteStoreCacheTests
 		return int.Parse(p[0], CultureInfo.InvariantCulture) * 3600 + int.Parse(p[1], CultureInfo.InvariantCulture) * 60 + s;
 	}
 
-	// Times are already START-of-bar (the pull normalizes ThetaData's end-of-bar stamps -60s at ingest),
-	// so the cache reads them as-is — no read-time shift (mirrors how WebullChartsClient normalizes Webull).
+	// Rows are labeled a minute before the book they hold (the pull shifts ThetaData's end-of-minute stamps −60 s at ingest); callers ask
+	// by the instant the book was struck, so the book on row 09:32 is the one asked for at 09:33.
 
 	[Fact]
 	public void ExactMinute_ReturnsLatestTwoSided()
@@ -67,7 +67,7 @@ public class QuoteStoreCacheTests
 		var db = WriteStore(
 			"2026-06-18,09:31:00,750,C,2.05,2.07,55,108",
 			"2026-06-18,09:32:00,750,C,2.14,2.17,206,145");
-		var q = new QuoteStoreCache(db, 5).NbboAt("SPY260618C00750000", new DateTime(2026, 6, 18, 9, 32, 0));
+		var q = new QuoteStoreCache(db, 5).NbboAt("SPY260618C00750000", new DateTime(2026, 6, 18, 9, 33, 0));
 		Assert.NotNull(q);
 		Assert.Equal(2.14m, q!.Value.Bid);
 		Assert.Equal(2.17m, q.Value.Ask);
@@ -79,7 +79,7 @@ public class QuoteStoreCacheTests
 	public void StaleWithinWindow_ReturnsPriorQuoteWithAge()
 	{
 		var db = WriteStore("2026-06-18,09:31:00,750,C,2.05,2.07,55,108");
-		var q = new QuoteStoreCache(db, 5).NbboAt("SPY260618C00750000", new DateTime(2026, 6, 18, 9, 34, 0));
+		var q = new QuoteStoreCache(db, 5).NbboAt("SPY260618C00750000", new DateTime(2026, 6, 18, 9, 35, 0));
 		Assert.NotNull(q);
 		Assert.Equal(3, q!.Value.AgeMinutes);
 	}

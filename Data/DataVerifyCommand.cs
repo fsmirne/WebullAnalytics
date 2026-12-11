@@ -15,7 +15,7 @@ internal sealed class DataVerifySettings : DataDbSettings
 	public bool Full { get; set; }
 }
 
-/// <summary>`wa data verify` — the post-backfill coverage + crossed-quote check of <c>data/quotes.db</c> (the last step of the
+/// <summary>`wa data verify` — the post-backfill coverage + crossed-quote check of <c>data/history.db</c> (the last step of the
 /// nightly). The default is cheap, pure primary-key seeks with no scan: per root, its newest expiry, that expiry's newest session, and
 /// the row and crossed-quote (bid &gt; ask) counts of that one day's chain — confirming coverage advanced and the freshest slice is
 /// sane. A date-window query would still pull SPY's fat 60-DTE forward expiries. <c>--full</c> is the whole-table report.</summary>

@@ -4,7 +4,7 @@
 # WHY: DC was tuned almost entirely on 2025-2026 data. 2022-2024 is genuine out-of-sample and contains the
 # regimes the edge has never seen: the 2022 bear (sustained VIX 25-35), the 2023 recovery, the 2024 low-vol
 # grind, plus the Aug-2024 and Apr-2025 vol spikes inside the known window. Three sequential cells (no
-# parallel backtests — quotes.db contention):
+# parallel backtests — history.db contention):
 #   1. DC        --lots 1        sizing-neutral per-trade edge; fills feed the ex-post regime slicer
 #   2. DC        --starting-cash 50000   compounded equity + real drawdown under the live sizing caps
 #   3. DCfrict03 --lots 1        friction gate: verbatim DC with slippage 0.02→0.03

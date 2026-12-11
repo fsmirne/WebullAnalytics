@@ -61,11 +61,11 @@ internal sealed record BacktestEnvironment(
 			}
 		}
 
-		// SQLite is the only quote store. --quote-db overrides the path; otherwise the canonical data/quotes.db.
-		var quoteDbPath = quoteDbOverride ?? Program.ResolvePath("data/quotes.db");
+		// SQLite is the only quote store. --history-db overrides the path; otherwise the canonical data/history.db.
+		var quoteDbPath = quoteDbOverride ?? Program.HistoryDbPath;
 		if (!File.Exists(quoteDbPath))
 		{
-			Console.Error.WriteLine($"Error: SQLite quote store not found at '{quoteDbPath}'. Build it with scripts/import_quotes_sqlite.py; the daily backfill (scripts/daily_backfill.sh) keeps it current.");
+			Console.Error.WriteLine($"Error: SQLite quote store not found at '{quoteDbPath}'. Build it with wa data backfill quotes; the daily backfill (scripts/daily_backfill.ps1/.sh) keeps it current.");
 			return null;
 		}
 

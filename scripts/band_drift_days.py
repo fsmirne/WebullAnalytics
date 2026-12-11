@@ -74,7 +74,7 @@ def main():
             skipped += 1
             continue
         band = max(a.wide, round(run_max + 0.02, 2))
-        print(f"  python backfill_thetadata.py --quotes --supplement --band {band} --ticker {a.ticker} --start {run[0][0]} --end {run[-1][0]} --timeout 1200 --concurrency 2")
+        print(f"  wa data backfill quotes --supplement --band {band} --tickers {a.ticker} --start {run[0][0]} --end {run[-1][0]} --timeout 1200 --concurrency 2")
     if skipped: print(f"({skipped} shallow window(s) <= {a.min_drift:.0%} drift skipped — barely past the ±10% store band, left as-is)")
 
 

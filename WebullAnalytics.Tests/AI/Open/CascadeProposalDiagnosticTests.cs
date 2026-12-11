@@ -54,8 +54,8 @@ public class CascadeProposalDiagnosticTests : IDisposable
 
 		Directory.CreateDirectory(_dir);
 		var log = Path.Combine(_dir, "ai-proposals.SPXW.CASCADE.jsonl");
-		// The sink stamps the wall clock; restamp it at the pick's ET instant.
-		var record = System.Text.RegularExpressions.Regex.Replace(WebullAnalytics.AI.Output.OpenProposalSink.SerializeRecord(annotated, "watch", "CASCADE", rank: 1), "\"ts\":\"[^\"]*\"", "\"ts\":\"2026-12-04T09:42:37.0000000-05:00\"");
+		// The sink stamps ts with the wall clock; the record books at its decision instant (asOf), 09:42.
+		var record = WebullAnalytics.AI.Output.OpenProposalSink.SerializeRecord(annotated, now.Date.AddHours(9).AddMinutes(42), "watch", "CASCADE", rank: 1);
 		File.WriteAllText(log, record + Environment.NewLine);
 		var (opens, warnings) = ProposalReplayLoader.Load(log, now.Date, now.Date, config.Opener);
 		Assert.Empty(warnings);

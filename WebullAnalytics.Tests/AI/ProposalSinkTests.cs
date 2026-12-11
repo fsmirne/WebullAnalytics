@@ -47,7 +47,7 @@ public class ProposalSinkTests
 				Rationale: "test rationale",
 				Diagnostic: diagnostic);
 
-		var json = ProposalSink.SerializeRecord(proposal, mode: "once");
+		var json = ProposalSink.SerializeRecord(proposal, new DateTime(2026, 12, 10, 9, 31, 0), mode: "once");
 		Assert.Contains("\"type\":\"management\"", json);
 		Assert.Contains("\"diagnostic\":{", json);
 		Assert.Contains("\"structureLabel\":\"calendar\"", json);
